@@ -6,22 +6,25 @@ description: Write a design spec (and, when needed, an engineering implementatio
 # Spec writer
 
 Use this skill to turn a feature request into a reviewable spec before code is written.
-It distills the design-first workflow used in jolearningusa repos (for example
-`agent-os` design docs and `zhao5` design + engineering docs). The repository's own
-`AGENTS.md` and templates always win over this skill.
+It is shared across repos and stays repo-agnostic; repo-specific sources live in each
+repo's `docs/skill-knowledge/spec-writer.md`. The repository's own `AGENTS.md` and
+templates always win over this skill.
 
-## Before writing
+## 1. Knowledge gathering
 
-1. Read the repo's `AGENTS.md` (or `CLAUDE.md`), its plan/roadmap doc, and 1–2 existing
-   design docs. Match their language (e.g. Chinese `*.zh-CN.md`), location
-   (`docs/design/`, `docs/`, `docs/dsh_specs/` …), file naming and tone.
-2. Find the acceptance IDs the spec must cover (e.g. `CHAT-01`, `L43`) and the
-   prerequisites it depends on. Do not invent new IDs where the plan defines them.
-3. Read the code paths the feature will extend (services, lifecycle, workers, configs).
-   A spec that ignores existing seams gets rewritten in review.
-4. Check open PRs for files you would touch; a spec PR normally adds one new file.
+1. Read the sections of [knowledge.md](knowledge.md) that match the task (the
+   "Always" section plus the ones for this kind of feature), then the target repo's
+   `docs/skill-knowledge/spec-writer.md` if it exists.
+2. Read the rules in [learnings.md](learnings.md) and apply them.
+3. From those sources, collect: the acceptance IDs the spec must cover (don't invent
+   IDs the plan already defines), prerequisites, the code paths the feature will
+   extend, existing docs to match (language, location, naming, tone), and open PRs
+   that touch the same files. A spec PR normally adds one new file.
+4. Note which sections you read; they go in the session log.
 
-## Spec structure
+## 2. Write the spec
+
+### Spec structure
 
 Keep each section short and decisive. Prefer tables for contracts, limits and errors.
 
@@ -51,11 +54,11 @@ Keep each section short and decisive. Prefer tables for contracts, limits and er
     stays blocked on prerequisites.
 13. **Open decisions for review**: 1–3 questions, each with the recommended answer.
 
-When the repo separates documents (e.g. zhao5), put sections 1–3 and 9 in the design
+When the repo separates design and engineering docs, put sections 1–3 and 9 in the design
 doc and 4–8, 10–12 in the engineering implementation doc, both in the same PR as each
 other and before code.
 
-## Rules
+### Rules
 
 - Design only: no application code in a spec PR. Reference existing code by path.
 - Don't turn an upstream/vendor interface into the project's public contract; define
@@ -66,7 +69,7 @@ other and before code.
   hash/audit needs and why the stdlib or existing stack is not enough.
 - Run the repo's doc checks (e.g. `python3 scripts/check_docs.py`, `make check`).
 
-## PR description
+### PR description
 
 Open the PR body with a plain-language section before the repo template headings:
 
@@ -79,3 +82,25 @@ Open the PR body with a plain-language section before the repo template headings
 
 Then fill the repo's PR template (scope, design decisions, privacy/security,
 validation, operations/rollback, limitations, prompt history with dated user asks).
+
+## 3. Session log
+
+At the end of the run, including after follow-up asks on the same PR, write
+`logs/YYYY-MM-DD-<repo>-<topic>.md` from [logs/TEMPLATE.md](logs/TEMPLATE.md):
+knowledge sections read, decisions, every user correction or follow-up ask, review
+findings, and lessons. Increase "Unreviewed logs" in learnings.md by one and commit
+both to llm-agents. No secrets or personal data; link to PRs instead of copying.
+
+## 4. Self-learning pass
+
+Run it when learnings.md shows 5 or more unreviewed logs, 14 days have passed since
+the last pass, or the user asks:
+
+1. Read the unreviewed logs and the PR review comments they link.
+2. Count user corrections and review findings by kind. A kind that appears twice, or
+   once with high impact (rework of the whole spec, security or privacy gap), becomes
+   a numbered rule in learnings.md with its sources.
+3. If a step in this file or a source in knowledge.md was wrong or missing, fix that
+   instead of adding a downstream rule.
+4. Mark the logs reviewed, update the stats, last-pass date and changelog, and open a
+   PR in llm-agents. Never merge your own PR.
