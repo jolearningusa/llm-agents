@@ -1,0 +1,73 @@
+{
+  "version": 2,
+  "entries": [
+    {
+      "id": "first-party/skill/spec-writer",
+      "slug": "spec-writer",
+      "name": "spec-writer",
+      "title": "Spec Writer",
+      "description": "Write a design spec (and, when needed, an engineering implementation doc) before any code for a feature, API, UI, data, privacy or architecture change.",
+      "kind": "skill",
+      "source": "shared/skills/spec-writer",
+      "categories": [
+        "engineering",
+        "documentation"
+      ],
+      "aliases": [
+        "spec-writer"
+      ],
+      "origin": "first_party",
+      "scope": "platform",
+      "lifecycle": "installed",
+      "default_for": "everyone",
+      "trust_tier": "first_party",
+      "components": {
+        "skills": [
+          "spec-writer"
+        ],
+        "mcp_servers": [],
+        "hooks": {
+          "format": "none",
+          "count": 0
+        },
+        "subagents": [],
+        "lsp_servers": [],
+        "cordis_bundle": false
+      },
+      "distributions": [
+        {
+          "id": "files",
+          "mode": "static_files",
+          "transport": "none",
+          "runtime": {
+            "format": "agentskills"
+          },
+          "auth": {
+            "scheme": "none"
+          },
+          "egress": {
+            "offline_capable": true
+          }
+        }
+      ],
+      "sources": [
+        {
+          "registry_id": "llm-agents",
+          "registry_entry_id": "spec-writer",
+          "upstream_kind": "git-subdir",
+          "path": "shared/skills/spec-writer"
+        }
+      ],
+      "security_signals": {
+        "has_executable_code": false,
+        "has_hooks": false,
+        "has_skill_scripts": false,
+        "requires_network_egress": false,
+        "sbom_verified": false,
+        "is_duplicate": false,
+        "is_promoted_listing": false,
+        "deprecated": false
+      }
+    }
+  ]
+}

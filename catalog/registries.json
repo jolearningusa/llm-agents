@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "registries": [
+    {
+      "id": "openai-plugins",
+      "title": "OpenAI Plugins Directory",
+      "category": "official_directory",
+      "source_type": "openai_marketplace_git",
+      "url": "https://github.com/openai/plugins.git",
+      "homepage": "https://chatgpt.com/plugins",
+      "ref": "main",
+      "manifest_path": ".agents/plugins/marketplace.json",
+      "trust_ceiling": "official_directory",
+      "enabled": true,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "notes": "Supports skills-only, remote Streamable HTTP + OAuth 2.1 MCP, and combined bundles via Agent Plugins 1.0 (plugin.json) and legacy .codex-plugin/plugin.json."
+    },
+    {
+      "id": "anthropic-official",
+      "title": "Anthropic Plugin Directory & GitHub Marketplace",
+      "category": "official_directory",
+      "source_type": "claude_marketplace_git",
+      "url": "https://github.com/anthropics/claude-plugins-official.git",
+      "homepage": "https://claude.ai/plugins",
+      "ref": "main",
+      "manifest_path": ".claude-plugin/marketplace.json",
+      "trust_ceiling": "official_directory",
+      "enabled": true,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "notes": "Resolves local paths, url, and git-subdir indirections at pinned SHAs; honors renames and marks lspServers unsupported on DSH."
+    },
+    {
+      "id": "mcp-registry",
+      "title": "Official MCP Registry",
+      "category": "public_registry",
+      "source_type": "mcp_registry_http",
+      "url": "https://registry.modelcontextprotocol.io/v0.1/servers",
+      "homepage": "https://registry.modelcontextprotocol.io",
+      "trust_ceiling": "registry_verified",
+      "enabled": true,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "filters": {
+        "version": "latest",
+        "active_only": true
+      },
+      "notes": "Incremental sync via updated_since; filters status == active because deprecated versions can retain isLatest."
+    },
+    {
+      "id": "docker-mcp",
+      "title": "Docker MCP Catalog",
+      "category": "public_registry",
+      "source_type": "docker_mcp_git",
+      "url": "https://github.com/docker/mcp-registry.git",
+      "homepage": "https://hub.docker.com/u/mcp",
+      "ref": "main",
+      "manifest_path": "servers",
+      "trust_ceiling": "official_directory",
+      "enabled": true,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "notes": "Reads servers/*/server.yaml with pinned source.commit and OCI image references; DSH execution requires a host/sandbox MCP gateway."
+    },
+    {
+      "id": "skills-sh",
+      "title": "Skills.sh / Agent Skills Directory",
+      "category": "public_registry",
+      "source_type": "skills_sh_http",
+      "url": "https://skills.sh/api/v1/skills",
+      "homepage": "https://skills.sh",
+      "auth_env": "SKILLS_SH_TOKEN",
+      "trust_ceiling": "community_unverified",
+      "enabled": false,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "filters": {
+        "exclude_duplicates": true
+      },
+      "notes": "Optional auth-gated sync for portable SKILL.md packages (github.com/agentskills). Auto-indexed via telemetry; exclude duplicates and quarantine skills with executable scripts/."
+    },
+    {
+      "id": "glama",
+      "title": "Glama MCP Directory",
+      "category": "public_registry",
+      "source_type": "glama_http",
+      "url": "https://glama.ai/api/mcp/v1",
+      "homepage": "https://glama.ai/mcp",
+      "auth_env": "GLAMA_API_KEY",
+      "trust_ceiling": "registry_verified",
+      "enabled": false,
+      "sync_mode": "scheduled",
+      "attribution_required": true,
+      "license_policy": "display-only-no-git-redist",
+      "notes": "Omitted by default. Optional server-local cache only: requires GLAMA_API_KEY, visible Glama attribution and listing backlinks in the UI, and must never be committed to public git."
+    },
+    {
+      "id": "smithery",
+      "title": "Smithery",
+      "category": "public_registry",
+      "source_type": "manual_only",
+      "url": "https://smithery.ai",
+      "homepage": "https://smithery.ai",
+      "trust_ceiling": "community_unverified",
+      "enabled": false,
+      "sync_mode": "manual",
+      "attribution_required": false,
+      "license_policy": "open",
+      "notes": "Manual import only (admin imports underlying GitHub repo or remote MCP URL). Documented public Smithery HTTP API and SDKs shut down on 2026-10-31."
+    }
+  ]
+}
