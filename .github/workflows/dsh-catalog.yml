@@ -1,0 +1,41 @@
+name: dsh-catalog
+
+on:
+  pull_request:
+    paths:
+      - "catalog/harness-plugins/dsh-catalog/**"
+      - "catalogd/**"
+      - ".github/workflows/dsh-catalog.yml"
+  push:
+    branches: [main]
+    paths:
+      - "catalog/harness-plugins/dsh-catalog/**"
+      - ".github/workflows/dsh-catalog.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-catalog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Toolchain (for live catalogd E2E)
+        working-directory: catalogd
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build catalogd binary
+        working-directory: catalogd
+        run: cargo build --locked
+      - name: Unit and live catalogd E2E tests
+        working-directory: catalog/harness-plugins/dsh-catalog
+        run: npm run test:all

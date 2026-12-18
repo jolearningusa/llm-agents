@@ -1,0 +1,11 @@
+# Agent OS catalogd integration: mounts the user-scoped catalogd HTTP client
+# service and registers the `catalog` agent tool. Admin-only operations
+# (source registration, approval, pinning) stay on /__gate/catalog; this bundle
+# never receives the admin CATALOGD_TOKEN.
+- insert:
+    - id: catalog-client
+      name: '@jolearningusa/dsh-catalog'
+      config:
+        baseUrl: http://catalogd:8075
+    - id: catalog-tools
+      name: '@jolearningusa/dsh-catalog/tools'
