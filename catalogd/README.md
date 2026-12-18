@@ -11,6 +11,11 @@ Implemented slices:
   `CatalogEntry` v2 schema (with v1 compatibility), Zone 1 + Zone 2 loading and
   cross-registry deduplication, `GET /entries`, `GET /entries/{*id}`, and
   `GET /registries`.
+- **Browse page:** `GET /browse` serves a read-only static page (TypeScript
+  source in `browse/`, built script committed at `browse/dist/app.js` and
+  embedded in the binary). It calls the read APIs above. Rebuild with
+  `npm ci --ignore-scripts && npm run build` in `browse/` after editing
+  `browse/src/app.ts`.
 
 ```bash
 cargo test --locked
