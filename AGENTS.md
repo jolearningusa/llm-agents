@@ -10,9 +10,9 @@ Submodule path: `llm-agents/` in [mothership](https://github.com/jolearningusa/m
 
 ## Boundaries
 
-- **In scope:** Agent behavior, skills, hooks, MCP notes, OpenClaw/Hermes config trees under this repo.
+- **In scope:** Agent behavior, skills, hooks, MCP notes, OpenClaw/Hermes config trees, and the `catalogd` HTTP catalog service (`catalogd/`, Node with zero runtime dependencies).
 - **Out of scope:** `web`, `api`, `tianshu` application code; GCP/nginx/deploy in `infra`.
-- **Commits:** Push changes here first; then bump the mothership submodule pointer.
+- **Commits:** Push changes here first; then bump the mothership/agent-os submodule pointer.
 - **Secrets:** Never commit keys, tokens, or `.env` files.
 
 ## Layout (target)
@@ -20,6 +20,7 @@ Submodule path: `llm-agents/` in [mothership](https://github.com/jolearningusa/m
 ```text
 llm-agents/
 ├── AGENTS.md          # this file
+├── catalogd/          # catalogd HTTP API service & tests (Node, zero deps)
 ├── scripts/           # custom utilities (copy from OpenClaw ~/bin, etc.)
 ├── shared/            # cross-platform skills & prompts
 ├── openclaw/          # OpenClaw-specific
