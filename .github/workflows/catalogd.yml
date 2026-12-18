@@ -1,0 +1,58 @@
+name: catalogd
+
+on:
+  pull_request:
+    paths:
+      - "catalogd/**"
+      - ".github/workflows/catalogd.yml"
+  push:
+    branches: [main]
+    paths:
+      - "catalogd/**"
+      - ".github/workflows/catalogd.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalogd-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: catalogd
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_DENY_VERSION: "0.22.3"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # rustup reads catalogd/rust-toolchain.toml and installs that toolchain.
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Dependency audit (licenses, RustSec advisories, sources)
+        run: |
+          cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
+          cargo deny --locked check
+      - name: Docker image
+        run: docker build --tag catalogd:ci .
+      - name: Image smoke test
+        run: |
+          docker run --rm --detach --name catalogd-ci -p 127.0.0.1:8075:8075 catalogd:ci
+          for _ in $(seq 1 20); do
+            curl --silent --fail http://127.0.0.1:8075/healthz && break
+            sleep 1
+          done
+          curl --silent --show-error --fail http://127.0.0.1:8075/healthz
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8075/index.json)" = 404
+          docker stop catalogd-ci

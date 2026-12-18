@@ -26,6 +26,8 @@ llm-agents/
 ├── README.md                 # this file
 ├── AGENTS.md                 # default agent entry (all platforms)
 ├── scripts/                  # custom utilities (e.g. pdf-replace from OpenClaw ~/bin)
+├── catalog/                  # Agent OS catalog: plugins, harness plugins, MCP, specialists
+├── catalogd/                 # Rust service that serves the catalog (docs/specs/catalogd.md)
 ├── shared/                   # cross-platform: skills, hooks, prompts
 │   ├── skills/
 │   └── prompts/
