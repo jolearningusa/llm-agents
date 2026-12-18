@@ -19,19 +19,25 @@ Central store for **agentics** assets used across OpenClaw, Hermes, Cursor, and 
 - Shared skills, prompts, and rules (`shared/`)
 - Platform-specific trees (`openclaw/`, `hermes/`, …)
 - Documentation for wiring each agentic OS/VM to this repo
+- The Agent OS catalog (`shared/skills/`, `catalog/`) and `catalogd`, the Rust
+  service that serves it (`catalogd/`, spec in `docs/specs/catalogd.md`)
 
 ## Non-goals
 
 - Running agents as a service (that lives on the host VM / OpenClaw / Hermes)
-- Storing application source or Terraform
+- Storing application source or Terraform; `catalogd` is the one service here
+  because it only serves this repo's catalog
 
 ## Key decisions
 
 | Date | Decision | Rationale |
 |------|----------|-----------|
 | 2026-05 | Dedicated repo under mothership | Version agent config independently from apps and infra |
+| 2026-12-17 | This repo is the Agent OS catalog (`catalog/` beside `shared/skills/`) | One reviewed place for skills, plugins and harness plugins |
+| 2026-12-18 | `catalogd` lives here, in Rust, with its own CI; agent-os runs it from its submodule | Keep the service next to the catalog it serves |
 
 ## Operations
 
 - Sync: submodule clone or bind-mount into agent host workspace
-- No deploy pipeline in this repo unless you add one later for packaging configs
+- CI: `.github/workflows/catalogd.yml` (format, lint, tests, cargo-deny, image build)
+- No deploy pipeline here; agent-os builds and runs `catalogd` from its submodule

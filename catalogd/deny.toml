@@ -1,0 +1,26 @@
+# cargo-deny: run by .github/workflows/catalogd.yml (`cargo deny check`).
+
+[advisories]
+# RustSec advisories fail the build; yanked crates too.
+yanked = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[licenses.private]
+# catalogd itself is not published.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
