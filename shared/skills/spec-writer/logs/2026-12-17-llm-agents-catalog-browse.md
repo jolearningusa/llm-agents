@@ -1,7 +1,7 @@
 # 2026-12-17 · llm-agents · catalog browse page
 
 - Skill: spec-writer
-- Task / PR: branch `cursor/catalogd-browse-page-29a1` (link added when the PR is open)
+- Task / PR: https://github.com/jolearningusa/llm-agents/pull/6
 - Knowledge sections read: Always; Web UI and HTTP API specs
 - Learnings rules applied: 1, 2, 3
 
