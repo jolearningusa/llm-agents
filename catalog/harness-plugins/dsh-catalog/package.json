@@ -1,0 +1,49 @@
+{
+  "name": "@jolearningusa/dsh-catalog",
+  "version": "0.1.0",
+  "description": "DSH harness plugin for browsing, inspecting, and interacting with Agent OS catalogd",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./tools": "./src/tools.ts",
+    "./types": "./src/types.ts",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/client.test.ts test/tools.test.ts",
+    "test:e2e": "node --test test/e2e.catalogd.test.ts",
+    "test:all": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1",
+    "@deepseek-ai/schemastery": ">=0.3.0-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  }
+}
