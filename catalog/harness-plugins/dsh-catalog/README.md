@@ -4,7 +4,7 @@ DSH Cordis harness plugin for browsing, inspecting, and interacting with Agent O
 
 ## What it provides
 
-- **Host service (`src/index.ts`, `src/client.ts`):** User-scoped HTTP client (`CatalogClient`) talking to `catalogd` over the internal network (`http://catalogd:8075` by default).
+- **Host service (`src/index.ts`, `src/client.ts`):** Registers `catalogClient` with `ctx.provide('catalogClient', service)` and talks to `catalogd` over the internal network (`http://catalogd:8075` by default). Cordis rejects assigning `ctx.catalogClient` until that provide call.
 - **Agent tool (`src/tools.ts`):** Registers the `catalog` tool with five actions:
   - `search` — search installed and discoverable catalog items (`GET /entries`)
   - `inspect` — read full metadata, distributions, compatibility, and security signals (`GET /entries/{id}`)

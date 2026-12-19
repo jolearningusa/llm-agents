@@ -168,6 +168,11 @@ export interface CatalogClientConfig {
 export interface CordisContext {
   inject(deps: readonly string[], callback: (ctx: CordisContext) => void): void
   effect?(callback: () => void | (() => void | Promise<void>)): void
+  /**
+   * Register a service on the current fiber. Cordis rejects assignment to an
+   * unprovided name (`cannot set property "…" without provide`).
+   */
+  provide?(name: string, value?: unknown): () => void
   catalogClient?: CatalogService
   tools?: ToolRegistry
 }
