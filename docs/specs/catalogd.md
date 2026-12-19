@@ -1,6 +1,6 @@
 # catalogd: the Agent OS catalog service
 
-Status: Draft · slices C0 + C1a + C1b implemented (`catalogd/`, `catalog/`),
+Status: Draft · slices C0 + C1a + C1b + C2 implemented (`catalogd/`, `catalog/`),
 plus a read-only browse page at `GET /browse` · Owner: Claude (agent-os
 thread "Move Catalogd to llm-agents in Rust") · Date: 2026-12-18.
 
@@ -41,7 +41,7 @@ part of W2 and W5.
 |---|---|
 | Source | `catalogd/`: Cargo crate (`Cargo.toml`, `Cargo.lock` committed, `rust-toolchain.toml` pinning Rust 1.97.0), unit tests in `src/`, HTTP tests in `tests/`, `Dockerfile`, `deny.toml` |
 | CI | `.github/workflows/catalogd.yml`, on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses, RustSec advisories, crate sources), `docker build`, and a smoke test of the image (`/healthz` up, missing index answers 404). agent-os CI does not build or test `catalogd` |
-| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds a YAML parser with no tag-evaluation feature (and either `reqwest` with `rustls` or stdlib Python helpers for HTTP registries). Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. The browse page adds no crate |
+| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds `yaml-rust2` (YAML 1.2 parse, no tag evaluation) for Docker MCP `server.yaml`, and `reqwest` with `rustls` for HTTP registries so the runtime image stays a single binary. Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. C2 also allows the extra licenses those crates pull in (`ISC`, `Zlib`, `MIT-0`, `CDLA-Permissive-2.0`). The browse page adds no crate |
 | The browse page | Static files under `catalogd/browse/` (`index.html`, `app.css`, `src/app.ts`). The TypeScript compiler (`typescript` on npm, dev-only, pinned in `catalogd/browse/package-lock.json`) writes `catalogd/browse/dist/app.js`. That built script, the HTML and the CSS are compiled into the binary with `include_str!` and served from `catalogd`. No Node process at runtime. The product page `/__gate/catalog` stays in agent-os's gate |
 | Image | Two stages: `rust:1.97.0-slim-trixie` builds, `debian:trixie-slim` runs as a non-root user (uid 10075) with `git`, `python3` and CA certificates. Listens on `8075`. The build stage copies `browse/index.html`, `browse/app.css` and `browse/dist/app.js` next to the crate so they can be embedded. The runtime image still contains only the binary |
 | How agent-os gets it | Its `llm-agents` submodule pin is the `catalogd` version it runs; bumping it is a normal agent-os PR. That pin is separate from `CATALOG_REF`, the branch of catalog content agent-os's deploy checks out into `<data>/catalog/repo` |
@@ -104,6 +104,7 @@ weakening container isolation (AC-8) or explicit admin approval (AC-12):
   plugins.patch.yml              Zone 3: generated Cordis overlay for unpacked MCP servers, hooks, agents
   sources.json                   (C2) registered sources and pinned installs, no secrets
   sources/<source-id>/           (C2) read-only git mirror per source (NOT mounted into people containers)
+  installed.json                 (C2) Zone 3 installed entries from pinned unpacks
   discovery/                     Zone 2: normalized external discovery snapshots (NOT mounted into people containers)
     <registry-id>.json           per-registry normalized CatalogEntry[] snapshot
     merged-index.json            optional pre-merged deduplicated cache (atomic swap)
@@ -197,7 +198,7 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 | `GET /sources`, `POST /sources`, `DELETE /sources/{id}` | Server admin only (W2) | List, register (`source_type`, `trust_ceiling`), or remove configured external sources. Team maintainers cannot register a source |
 | `POST /sources/{id}/refresh` | Admin | Fetches latest upstream refs or discovery snapshots for the source and refreshes update status |
 | `GET /sources/{id}/plugins` | Admin | Browse plugins/skills/MCP servers discovered in the source with install & pin status |
-| `POST /sources/{id}/install {entry_id|plugin, distribution_id?, commit|pinned_ref, default_for?}` | Admin | Validates and unpacks the item at the pinned commit/digest onto the server |
+| `POST /sources/{id}/install {entry_id\|plugin, distribution_id?, commit\|pinned_ref, default_for?, confirm_hooks?}` | Admin | Validates and unpacks the item at the pinned commit/digest onto the server. See [C2 sources, sync, and pinned install](#c2-sources-sync-and-pinned-install) |
 | `GET /updates` | Admin | Lists installed plugins with newer upstream commits, diff summary, and hook/MCP change flags |
 | `POST /plugins/{name}/upgrade {commit}` / `POST /plugins/{name}/rollback` | Admin | Explicitly upgrades an installed plugin to a reviewed commit, or rolls back to `previous_commit` |
 | `GET /teams/{team}/plugins`, `POST /teams/{team}/plugins`, `PUT /teams/{team}/plugins/{name}`, `DELETE /teams/{team}/plugins/{name}` | Team maintainer | List, publish, update (new immutable revision), or unpublish `catalogd`-managed team plugins |
@@ -344,6 +345,139 @@ is one TypeScript script with no framework and no new Rust crate.
 | Entry outside the caller's scope, or missing | `catalog entry not found` |
 | Registries or entries request fails | That region shows the error; the other region still renders if its request succeeded |
 
+## C2 sources, sync, and pinned install
+
+C2. Admins register git sources, sync enabled registries into Zone 2, browse
+what a source contains, and pin-install an exact commit through the unpacker.
+Nothing is installed or upgraded without that admin step. The browse page
+stays read-only and never calls these routes.
+
+### Authorization
+
+Every C2 route requires the bearer token and `X-Agent-OS-Role: admin`.
+A non-admin, including a team maintainer, gets `403` `{"error":"forbidden"}`.
+Identity still comes from gate headers, never the body.
+
+### `sources.json`
+
+```json
+{
+  "sources": [
+    {
+      "id": "acme-plugins",
+      "url": "https://github.com/acme/plugins.git",
+      "ref": "main",
+      "subpath": null,
+      "scope": "platform",
+      "source_type": "git_plugins",
+      "trust_ceiling": "community_unverified",
+      "auth_env": null,
+      "last_fetched_at": null,
+      "last_commit": null,
+      "last_error": null
+    }
+  ],
+  "installs": []
+}
+```
+
+`POST /sources` body: `id` (kebab-case slug), `url`, optional `ref` (default
+`main`), optional `subpath`, optional `scope` (default `platform`), optional
+`source_type` (default `git_plugins`), optional `trust_ceiling`, optional
+`auth_env` (environment-variable name only). Duplicate `id` is `409`.
+`DELETE /sources/{id}` removes the source record and its mirror; installed
+pins stay until an admin upgrades or the files are removed by a later
+rollback path. `GET /sources` returns `{sources, installs}` with no secrets.
+
+Allowed `url` schemes: `https://`, `ssh://`, `git@host:path`, and `file://`
+(local mirrors and tests). Any other scheme is `400`.
+
+A git mirror lives at `<catalog>/sources/<id>/` as a bare repo. Fetch uses
+`git fetch`. When `auth_env` is set, the token is read from that environment
+variable and passed through `GIT_ASKPASS`; it is never written to
+`sources.json` or logs.
+
+### Registry sync
+
+On process start, every `CATALOGD_REFRESH_INTERVAL` (default 6 hours), and
+when an admin calls `POST /sources/{id}/refresh`:
+
+- If `{id}` is a registered custom source, fetch its mirror.
+- If `{id}` is an enabled registry in `catalog/registries.json`, sync that
+  registry.
+- `POST /sources/{id}/refresh` with an unknown id is `404`.
+
+The periodic job also syncs every enabled registry. Disabled registries and
+`manual_only` (Smithery) are skipped. A failed fetch leaves the previous
+snapshot and installed plugins in place and records `last_error` (registries
+surface the error on the next `GET /registries` via missing freshness only
+when no snapshot exists; custom sources store `last_error` on the source).
+
+Adapters write `<catalog>/discovery/<registry-id>.json` as a
+`DiscoverySnapshot`. Zone 2 sanitizing still forces `lifecycle: discovered`
+and `scope: external`.
+
+| Adapter | Sync |
+|---|---|
+| `git_plugins` | Walk the mirror for `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, root Agent Plugins 1.0 `plugin.json`, or loose `SKILL.md` |
+| `claude_marketplace_git` | Parse `.claude-plugin/marketplace.json` (`local`, `url`, `git-subdir` + `sha`, `renames`). `lspServers` → DSH `unsupported` |
+| `openai_marketplace_git` | Parse `.agents/plugins/marketplace.json`, root `plugin.json` / `mcp.json`, and `.codex-plugin/plugin.json` |
+| `docker_mcp_git` | Parse `servers/*/server.yaml` with `yaml-rust2`. Use `source.commit` and OCI `image`. No Docker Hub scrape |
+| `mcp_registry_http` | `GET` with `version=latest&include_deleted=true`. Keep `status == "active"` only |
+| `skills_sh_http` | Optional. Honor `auth_env`. Drop `isDuplicate`. Cap trust at `community_unverified`. Skills with `scripts/` get `has_skill_scripts` |
+| `glama_http` | Disabled unless the registry is enabled. Requires `auth_env`. Snapshot stays server-local |
+| `manual_only` | No automated sync |
+
+HTTP uses `reqwest` with rustls. Response bodies are not logged.
+
+### Browse, install, updates, upgrade, rollback
+
+`GET /sources/{id}/plugins` lists items from the latest fetched commit (or
+from the registry snapshot when `{id}` is a registry): name, description,
+contents summary, latest commit, installed flag, pinned commit.
+
+`POST /sources/{id}/install` requires an exact 40-character hex `commit` or
+`pinned_ref` (never a branch name) and `plugin` or `entry_id`. `catalogd`
+checks out that commit into a staging folder, runs `CATALOGD_UNPACKER`
+(`unpack_plugins.py <staging-repo> <staging-catalog> --mount-root …`) for
+plugin folders, copies validated loose skills, then atomically swaps into
+Zone 3. Provenance (`source_id`, `commit`, `installed_by`, `installed_at`,
+`previous_commit`) is stored on the install record. The installed
+`CatalogEntry` is written to `installed.json` with `lifecycle: installed`.
+Matching pending C1b requests for that `entry_id` become `status: installed`.
+
+If the plugin has `hooks/hooks.json`, `.mcp.json`, or is a harness plugin,
+install returns `409` `{"error":"confirmation required", ...}` with the hook
+commands and MCP definitions unless `confirm_hooks` is true. The unpacker
+writes `plugins.patch.yml` only after that confirmation.
+
+If the unpacker is missing or validation fails, staging is discarded, the
+previous tree and pin stay, and the response is `503` or `400` with
+`{"error":"unpack failed"}`.
+
+`GET /updates` lists installs whose tracked ref has a newer commit touching
+the plugin path: installed SHA, available SHA, commit subjects, changed
+files, and flags if hooks or `.mcp.json` changed.
+
+`POST /plugins/{name}/upgrade {commit}` re-runs the same validation and
+unpack at the new pin and keeps `previous_commit`. `POST /plugins/{name}/rollback`
+restores `previous_commit`. Neither happens automatically.
+
+`installed.json` is loaded as Zone 3 after Zone 1, so installed external
+items appear in `GET /entries` as `lifecycle: installed`. Discovery
+snapshots cannot mark themselves installed.
+
+### Failures
+
+| Failure | Behavior |
+|---|---|
+| Non-admin on a C2 route | `403` `{"error":"forbidden"}` |
+| Bad source id, URL, commit, or body | `400` |
+| Unknown source, plugin, or install | `404` |
+| Duplicate source id | `409` `{"error":"source already exists"}` |
+| Hooks/MCP without `confirm_hooks` | `409` `{"error":"confirmation required"}` plus review payload |
+| Unpacker missing or source fetch failed | `503`; previous install stays |
+
 ## External directories, public registries, browsing, unpacking and update notifications
 
 In addition to first-party items in `llm-agents`, `catalogd` supports
@@ -369,12 +503,13 @@ source adapters (`source_type`):
   `catalogd` (Path B) or by checking into `llm-agents` or a repo an admin
   has already registered (Path A).
 - An admin registers a source via `/__gate/catalog` (`POST /sources`) with:
-  `id` (slug), `url` (https or ssh git URL), `ref` (branch or tag to track,
-  default `main`), optional `subpath` (for marketplace monorepos), `scope`
-  (`platform` or `team:<team-id>`), and optional `auth_env` (name of an
-  environment variable holding a read-only deploy key or token; secrets are
-  never stored in `sources.json`). `scope: team:<team-id>` limits who can
-  see the unpacked plugins; it does not let that team register the source.
+  `id` (slug), `url` (`https://`, `ssh://`, `git@host:path`, or `file://`),
+  `ref` (branch or tag to track, default `main`), optional `subpath` (for
+  marketplace monorepos), `scope` (`platform` or `team:<team-id>`), and
+  optional `auth_env` (name of an environment variable holding a read-only
+  deploy key or token; secrets are never stored in `sources.json`).
+  `scope: team:<team-id>` limits who can see the unpacked plugins; it does
+  not let that team register the source.
 - `catalogd` maintains a read-only git mirror per source under
   `<data>/catalog/sources/<source-id>/` and records source metadata and pinned
   installs in `<data>/catalog/sources.json`.
@@ -509,8 +644,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 |---|---|---|
 | C0 (done) | Crate, `GET /healthz`, `GET /index.json` from the catalog folder, Dockerfile, CI with image smoke test | Serves the index for AC-15 |
 | C1a (done) | `CATALOGD_TOKEN` bearer auth, gate identity headers, `CatalogEntry` v2 unified schema + v1 compatibility, `catalog/registries.json` + `catalog/catalog.json`, Zone 1 + Zone 2 loader/deduplicator, `GET /entries` (with unified filters & team scoping), `GET /entries/{*id}`, `GET /registries` | Foundation for AC-2, unified catalog view |
-| C1b | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
-| C2 | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
+| C1b (done) | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
+| C2 (this change) | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
 | C3 | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
 | C4 | agent-os wiring (compose service, deploy submodule init), only if needed | — |
 

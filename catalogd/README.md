@@ -20,6 +20,12 @@ Implemented slices:
   compatibility `POST`/`DELETE /people/{id}/skills/{name}`, `.catalog-skills`
   links when `CATALOGD_USERS_DIR` is set, and the install-request queue
   (`POST /requests`, `GET /requests`).
+- **C2:** admin `GET`/`POST /sources`, `DELETE /sources/{id}`,
+  `POST /sources/{id}/refresh`, `GET /sources/{id}/plugins`,
+  `POST /sources/{id}/install`, `GET /updates`,
+  `POST /plugins/{name}/upgrade` and `/rollback`. Registry adapters write
+  Zone 2 snapshots under `discovery/`. Installs pin a 40-character commit and
+  run `CATALOGD_UNPACKER`.
 
 ```bash
 cargo test --locked
