@@ -222,6 +222,7 @@ fn skill_rel_path(
     {
         let team_root = catalog_dir.join("teams").join(team);
         candidates.push(team_root.join("skills").join(slug));
+        candidates.push(team_root.join("plugins").join(slug).join("active"));
         let plugins = team_root.join("plugins");
         if let Ok(read) = fs::read_dir(&plugins) {
             for plugin in read.filter_map(Result::ok) {
