@@ -6,10 +6,13 @@
 //!   `CatalogEntry` v2 unified schema + v1 compatibility, Zone 1 + Zone 2
 //!   loading and deduplication, `GET /entries`, `GET /entries/{*id}`, and
 //!   `GET /registries`.
+//! - Browse page: `GET /browse` serves a read-only static page that calls
+//!   those read APIs. The page adds no admin action.
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
+mod browse;
 pub mod catalog;
 pub mod schema;
 
@@ -75,6 +78,9 @@ pub fn router(config: &Config) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/index.json", get(market_index))
+        .route("/browse", get(browse::browse_index))
+        .route("/browse/", get(browse::browse_index))
+        .route("/browse/{*asset}", get(browse::browse_asset))
         .route("/entries", get(list_entries))
         .route("/entries/{*id}", get(get_entry))
         .route("/registries", get(list_registries))

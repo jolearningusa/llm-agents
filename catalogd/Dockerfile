@@ -4,6 +4,10 @@ FROM rust:1.97.0-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src ./src
+# Embedded by include_str! in src/browse.rs. The runtime image still ships
+# only the binary.
+COPY browse/index.html browse/app.css ./browse/
+COPY browse/dist/app.js ./browse/dist/app.js
 RUN cargo build --release --locked
 
 FROM debian:trixie-slim

@@ -1,11 +1,11 @@
-//! HTTP integration tests for `catalogd` (slices C0 + C1a), run against the
-//! router in-process.
+//! HTTP integration tests for `catalogd` (slices C0 + C1a and the browse page),
+//! run against the router in-process.
 
 use std::path::Path;
 
 use axum::{
     body::Body,
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
 };
 use catalogd::{
     Config,
@@ -50,6 +50,25 @@ async fn send(
         content_type,
         String::from_utf8(body.to_vec()).unwrap(),
     )
+}
+
+async fn send_raw(config: &Config, uri: &str) -> (StatusCode, HeaderMap, String) {
+    let response = router(config)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn header_str(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn auth_headers<'a>(teams: &'a str, role: &'a str) -> Vec<(&'a str, &'a str)> {
@@ -476,4 +495,79 @@ async fn repo_checked_in_catalog_and_registries_parse_cleanly() {
     assert_eq!(smithery["enabled"], false);
     assert_eq!(smithery["source_type"], "manual_only");
     assert_eq!(smithery["sync_mode"], "manual");
+}
+
+#[tokio::test]
+async fn browse_page_is_static_and_needs_no_token() {
+    let dir = tempfile::tempdir().unwrap();
+    // Token unset: catalog reads fail closed, the static page still loads.
+    let cfg = config_for(dir.path(), None);
+
+    let (status, _, body) = send(&cfg, "/entries", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("authentication not configured"));
+
+    let (status, headers, html) = send_raw(&cfg, "/browse").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header_str(&headers, "content-type"),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(header_str(&headers, "x-content-type-options"), "nosniff");
+    assert_eq!(header_str(&headers, "referrer-policy"), "no-referrer");
+    assert_eq!(header_str(&headers, "x-frame-options"), "DENY");
+    assert_eq!(header_str(&headers, "cache-control"), "no-store");
+    assert!(header_str(&headers, "content-security-policy").contains("script-src 'self'"));
+    assert_eq!(html, include_str!("../browse/index.html"));
+    assert!(html.contains("<h1>Catalog</h1>"));
+    assert!(html.contains("/browse/app.js"));
+    assert!(html.contains("/browse/app.css"));
+
+    let (status, _, slash) = send_raw(&cfg, "/browse/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(slash, html);
+
+    let (status, headers, js) = send_raw(&cfg, "/browse/app.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header_str(&headers, "content-type"),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(js, include_str!("../browse/dist/app.js"));
+    assert!(js.contains("/entries"));
+    assert!(js.contains("/registries"));
+    assert!(js.contains("catalogd.browse.token"));
+    assert!(!js.contains("innerHTML"));
+    assert!(!js.contains("/people/"));
+    assert!(!js.contains("/sources"));
+
+    let (status, headers, css) = send_raw(&cfg, "/browse/app.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header_str(&headers, "content-type"),
+        "text/css; charset=utf-8"
+    );
+    assert_eq!(css, include_str!("../browse/app.css"));
+
+    for path in [
+        "/browse/nope",
+        "/browse/index.html",
+        "/browse/src/app.ts",
+        "/browse/dist/app.js",
+        "/browse/app.js.map",
+    ] {
+        let (status, _, body) = send_raw(&cfg, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body, r#"{"error":"not found"}"#);
+    }
+
+    for path in [
+        "/browse/..%2FCargo.toml",
+        "/browse/%2e%2e/%2e%2e/Cargo.toml",
+        "/browse/app.js/%2e%2e/Cargo.toml",
+    ] {
+        let (status, _, body) = send_raw(&cfg, path).await;
+        assert_ne!(status, StatusCode::OK, "{path}");
+        assert!(!body.contains("[package]"), "{path}");
+    }
 }

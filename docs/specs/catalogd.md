@@ -1,6 +1,7 @@
 # catalogd: the Agent OS catalog service
 
-Status: Draft · slices C0 + C1a implemented (`catalogd/`, `catalog/`) · Owner: Claude (agent-os
+Status: Draft · slices C0 + C1a implemented (`catalogd/`, `catalog/`), plus a
+read-only browse page at `GET /browse` · Owner: Claude (agent-os
 thread "Move Catalogd to llm-agents in Rust") · Date: 2026-12-18.
 
 Platform spec (how Agent OS uses the catalog: layers, workspaces,
@@ -40,11 +41,12 @@ part of W2 and W5.
 |---|---|
 | Source | `catalogd/`: Cargo crate (`Cargo.toml`, `Cargo.lock` committed, `rust-toolchain.toml` pinning Rust 1.97.0), unit tests in `src/`, HTTP tests in `tests/`, `Dockerfile`, `deny.toml` |
 | CI | `.github/workflows/catalogd.yml`, on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses, RustSec advisories, crate sources), `docker build`, and a smoke test of the image (`/healthz` up, missing index answers 404). agent-os CI does not build or test `catalogd` |
-| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds a YAML parser with no tag-evaluation feature (and either `reqwest` with `rustls` or stdlib Python helpers for HTTP registries). Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny` |
-| Image | Two stages: `rust:1.97.0-slim-trixie` builds, `debian:trixie-slim` runs as a non-root user (uid 10075) with `git`, `python3` and CA certificates. Listens on `8075` |
+| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds a YAML parser with no tag-evaluation feature (and either `reqwest` with `rustls` or stdlib Python helpers for HTTP registries). Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. The browse page adds no crate |
+| The browse page | Static files under `catalogd/browse/` (`index.html`, `app.css`, `src/app.ts`). The TypeScript compiler (`typescript` on npm, dev-only, pinned in `catalogd/browse/package-lock.json`) writes `catalogd/browse/dist/app.js`. That built script, the HTML and the CSS are compiled into the binary with `include_str!` and served from `catalogd`. No Node process at runtime. The product page `/__gate/catalog` stays in agent-os's gate |
+| Image | Two stages: `rust:1.97.0-slim-trixie` builds, `debian:trixie-slim` runs as a non-root user (uid 10075) with `git`, `python3` and CA certificates. Listens on `8075`. The build stage copies `browse/index.html`, `browse/app.css` and `browse/dist/app.js` next to the crate so they can be embedded. The runtime image still contains only the binary |
 | How agent-os gets it | Its `llm-agents` submodule pin is the `catalogd` version it runs; bumping it is a normal agent-os PR. That pin is separate from `CATALOG_REF`, the branch of catalog content agent-os's deploy checks out into `<data>/catalog/repo` |
 | Running it | Later, and only if needed: agent-os adds a `catalogd` service to its `compose.yaml` with `build: ./llm-agents/catalogd` (image `${STACK:-agent-os}-catalogd:local`, built on the server like the DSH image), `<data>/catalog` mounted at `/data/catalog`, and the people networks. agent-os `deploy.sh` then also runs `git submodule update --init llm-agents`. Until then, deploy works from `fetch-catalog.sh` alone (platform slice W0) |
-| The page | `/__gate/catalog` stays in agent-os's gate (Node, like the other gate pages) and calls `catalogd` over the internal network |
+| The page | `/__gate/catalog` stays in agent-os's gate (Node, like the other gate pages) and calls `catalogd` over the internal network for enable, install requests and admin actions. A separate read-only page is served by `catalogd` itself at `/browse` (see [Browse page](#browse-page)) |
 
 ### Configuration
 
@@ -52,7 +54,7 @@ part of W2 and W5.
 |---|---|---|
 | `CATALOGD_ADDR` | `0.0.0.0:8075` | Listen address (the container binds its own network only) |
 | `CATALOGD_CATALOG_DIR` | `/data/catalog` | The server catalog folder (`<data>/catalog` on the host) |
-| `CATALOGD_TOKEN` (C1a) | none | Bearer token the gate and `userd` send; every route except `/healthz` and `/index.json` refuses requests without it (returns `503` if unset, `401` if missing or wrong) |
+| `CATALOGD_TOKEN` (C1a) | none | Bearer token the gate and `userd` send; every route except `/healthz`, `/index.json` and the static browse assets (`/browse`, `/browse/`, `/browse/app.js`, `/browse/app.css`) refuses requests without it (returns `503` if unset, `401` if missing or wrong). The browse assets contain no catalog data |
 | `CATALOGD_REFRESH_INTERVAL` (C2) | `6h` | How often configured sources are fetched for update checks |
 | `CATALOGD_UNPACKER` (C2) | `/opt/agent-os/scripts/unpack_plugins.py` | Path of the plugin unpacker |
 | `RUST_LOG` | `info` | Log filter |
@@ -180,6 +182,7 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 | Call | Who | Result |
 |---|---|---|
 | `GET /index.json` | People containers | DSH market index (no token; read-only, on the people networks only) |
+| `GET /browse`, `GET /browse/`, `GET /browse/app.js`, `GET /browse/app.css` | Anyone who can open catalogd's port | Read-only browse page (no token). The HTML, CSS and script contain no catalog entries. Any other `/browse/...` path is `404` `{"error":"not found"}`. See [Browse page](#browse-page) |
 | `GET /entries?kind=&scope=&lifecycle=&trust=&harness=&hosting=&source=&q=&limit=&offset=` | Any user (filtered to platform + own teams + external when `lifecycle` includes `discovered`) | Deduplicated `CatalogEntry` v2 list (`lifecycle` defaults to `installed` for backward compatibility) |
 | `GET /entries/{*id}` | Any user (same team-scope check) | Single `CatalogEntry` v2 detail with all distributions, provenance, security signals, compatibility, and attribution (`404` if missing or outside caller's scope) |
 | `GET /registries` | Any user | Configured external directories/registries from `catalog/registries.json` plus local discovery snapshot status (counts, freshness; no secrets) |
@@ -195,6 +198,37 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 
 `GET /healthz` (no token) answers `{"status":"ok"}` for the container
 healthcheck.
+
+## Browse page
+
+A person who can reach `catalogd` can open `http://<host>:8075/browse` and
+look through the catalog. The page is read-only. It does not install, pin,
+enable, disable, publish, or register a source. Those actions stay on
+`/__gate/catalog` in the gate (and on the write APIs, which this page never
+calls).
+
+Decided 2026-12-17. Compared with leaving browse only on the gate page (which
+cannot run until agent-os wires it) and with a Vue/Vite app (the stack in
+`jolearningusa/zhao5`, and more than this repo's one service needs), the page
+is one TypeScript script with no framework and no new Rust crate.
+
+| Piece | Behavior |
+|---|---|
+| What it loads | On "Load", `GET /entries` and `GET /registries` together. Opening a row calls `GET /entries/{*id}` with the entry id (slashes kept, the rest percent-encoded). Search, kind and lifecycle are the existing query parameters. Lifecycle defaults to `installed`; `all` is offered. The list asks for `limit=100` and can request the next offset |
+| Credentials | The person types the bearer token, and optionally `X-Agent-OS-User`, `X-Agent-OS-Teams` and `X-Agent-OS-Role` (`user` or `admin`). The page stores them in `sessionStorage` for that tab only (`catalogd.browse.token`, `catalogd.browse.user`, `catalogd.browse.teams`, `catalogd.browse.role`) and sends them only to the same origin. They are never put in the URL or in a log line |
+| Rendering | Catalog fields are text nodes. A link is rendered only when the value starts with `https://`. No `innerHTML` of API data. `auth_env` is not shown (it is only an environment-variable name, and the page does not need it). Source `attribution` text is shown when present. A distribution's transport and auth are omitted when they are `none`. A registry `license_policy` of `open` is omitted; any other policy is shown |
+| Headers on every browse response | `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cache-Control: no-store` |
+| Assets | Allow-list only: `app.js` and `app.css`. The handler does not read the request path from disk |
+| Build check | `catalogd/tests/browse_build.rs` runs `npm ci --ignore-scripts` and `tsc`, and fails when `dist/app.js` is not the compiler output. `cargo test --locked` runs it. The GitHub `ubuntu-24.04` runner already has Node.js, so the catalogd workflow does not need a Node setup step |
+
+| Failure the person can hit | What the page shows |
+|---|---|
+| Token missing or wrong | The API body `unauthorized` |
+| `CATALOGD_TOKEN` unset | `authentication not configured` |
+| Catalog folder unreadable | `catalog unavailable` |
+| Bad filter | `invalid query parameter: <name>` |
+| Entry outside the caller's scope, or missing | `catalog entry not found` |
+| Registries or entries request fails | That region shows the error; the other region still renders if its request succeeded |
 
 ## External directories, public registries, browsing, unpacking and update notifications
 
@@ -325,6 +359,13 @@ complementary paths** that share the same DSH formats and validation pipeline:
 - Writes are atomic: stage in a temporary folder, validate, then rename or
   flip the `active` link, so a failed step leaves the previous state intact.
 - Logs are content-free: ids, entry names, commit SHAs, status, timings.
+- The browse page is unauthenticated because a browser navigation cannot send
+  the bearer token, and because the three static files contain no catalog
+  data. Catalog reads from that page still go through `GET /entries`,
+  `GET /entries/{*id}` and `GET /registries`, which keep the bearer-token and
+  team-scope checks. The token stays in `sessionStorage`, not in the URL and
+  not in logs. Catalog text is inserted as text, under the content-security
+  policy above, so a description cannot run as HTML.
 
 ## Failure modes
 
@@ -335,7 +376,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | Catalog folder unreadable | 503 `{"error":"catalog unavailable"}`, error kind logged |
 | Source fetch fails | Installed plugins stay; the error is recorded on the source and shown on the page |
 | Unpack or upgrade validation fails | Staging folder is discarded; the previous plugin and pin stay; the page shows the error |
-| `CATALOGD_TOKEN` unset on protected route | `503 Service Unavailable` `{"error":"authentication not configured"}` (fail closed; `/healthz` and `/index.json` keep working) |
+| `CATALOGD_TOKEN` unset on protected route | `503 Service Unavailable` `{"error":"authentication not configured"}` (fail closed; `/healthz`, `/index.json` and the browse assets keep working) |
+| Unknown `/browse/...` path | `404` `{"error":"not found"}`. The path is not used to read a file |
 | Missing or invalid bearer token | `401 Unauthorized` `{"error":"unauthorized"}` |
 | Malformed or path-escaping discovery snapshot | Skipped with a content-free warning log; remaining valid snapshots and Zone 1 entries are still served |
 | Team publish clashes with a git-backed name | `409 Conflict` |
@@ -360,10 +402,19 @@ agent-os PR that bumps the submodule pin.
 cd catalogd
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo test --locked   # includes the browse-page HTTP tests and the tsc build check
 cargo deny --locked check
 docker build -t catalogd:dev . && docker run --rm -p 127.0.0.1:8075:8075 catalogd:dev
 curl -s http://127.0.0.1:8075/healthz     # {"status":"ok"}
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8075/browse   # 200
+```
+
+Rebuild the page script after editing `catalogd/browse/src/app.ts`:
+
+```bash
+cd catalogd/browse
+npm ci --ignore-scripts
+npm run build
 ```
 
 ## Open questions

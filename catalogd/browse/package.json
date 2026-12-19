@@ -1,0 +1,13 @@
+{
+  "name": "catalogd-browse",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Read-only catalog browse page compiled into the catalogd binary.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --pretty false"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
