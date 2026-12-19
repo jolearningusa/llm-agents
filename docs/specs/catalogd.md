@@ -131,7 +131,12 @@ with seamless v1 reader compatibility) and `<data>/catalog/discovery/*.json`.
   Linear or Playwright) appears in multiple external directories/registries,
   `catalogd` merges them by canonical `id`, normalized `canonical_repo`, or
   `aliases` into one logical `CatalogEntry` with selectable `distributions[]`
-  and multi-source `sources[]`. The merge looks candidates up by id, alias,
+  and multi-source `sources[]`. A shared `canonical_repo` merges two entries
+  only when they come from different registries and sit at the same folder
+  of that repo (`sources[].path`, empty for the repo root): one registry
+  lists many plugins from its own repo (OpenAI plugins, `anthropics/skills`),
+  and monorepos such as `modelcontextprotocol/servers` hold many servers.
+  The merge looks candidates up by id, alias,
   `registry:entry` source key and repo instead of scanning every entry, so
   a catalog with tens of thousands of discovered entries still answers
   `GET /entries` in well under a second; the result is the same as a scan

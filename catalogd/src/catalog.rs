@@ -585,6 +585,7 @@ fn is_same_logical_item(a: &CatalogEntry, b: &CatalogEntry) -> bool {
     if let (Some(ra), Some(rb)) = (a.canonical_repo.as_deref(), b.canonical_repo.as_deref())
         && ra == rb
         && kinds_compatible_for_merge(a.kind, b.kind)
+        && same_place_in_repo(a, b)
     {
         return true;
     }
@@ -615,6 +616,41 @@ fn is_same_logical_item(a: &CatalogEntry, b: &CatalogEntry) -> bool {
     a.aliases
         .iter()
         .any(|al| b_source_keys.contains(&al.to_ascii_lowercase()))
+}
+
+/// A shared repo means the same item only across registries and at the same
+/// folder: one registry lists many plugins from its own repo (OpenAI plugins,
+/// anthropics/skills), and monorepos such as modelcontextprotocol/servers hold
+/// many servers.
+fn same_place_in_repo(a: &CatalogEntry, b: &CatalogEntry) -> bool {
+    let registries = |e: &CatalogEntry| -> BTreeSet<String> {
+        e.sources
+            .iter()
+            .map(|s| s.registry_id.to_ascii_lowercase())
+            .collect()
+    };
+    if !registries(a).is_disjoint(&registries(b)) {
+        return false;
+    }
+    let paths = |e: &CatalogEntry| -> BTreeSet<String> {
+        let mut set: BTreeSet<String> = e
+            .sources
+            .iter()
+            .map(|s| {
+                s.path
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim_start_matches("./")
+                    .trim_matches('/')
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        if set.is_empty() {
+            set.insert(String::new());
+        }
+        set
+    };
+    !paths(a).is_disjoint(&paths(b))
 }
 
 fn kinds_compatible_for_merge(a: ItemKind, b: ItemKind) -> bool {
@@ -972,6 +1008,62 @@ mod tests {
         assert_eq!(merged.distributions.len(), 2);
         assert_eq!(merged.sources.len(), 2);
         assert!(merged.security_signals.sbom_verified);
+    }
+
+    #[test]
+    fn keeps_plugins_apart_when_one_registry_lists_many_from_its_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let discovery = dir.path().join("discovery");
+        fs::create_dir_all(&discovery).unwrap();
+        let entry = |slug: &str, registry: &str, path: &str| {
+            format!(
+                r#"{{"id":"plugin/{registry}/{slug}","slug":"{slug}","title":"{slug}","kind":"plugin",
+                "canonical_repo":"https://github.com/openai/plugins","origin":"official_directory",
+                "trust_tier":"official_directory",
+                "sources":[{{"registry_id":"{registry}","registry_entry_id":"{slug}","upstream_kind":"git-subdir","path":"{path}"}}]}}"#
+            )
+        };
+        fs::write(
+            discovery.join("openai-plugins.json"),
+            format!(
+                r#"{{"registry_id":"openai-plugins","entries":[{},{}]}}"#,
+                entry("figma", "openai-plugins", "plugins/figma"),
+                entry("linear", "openai-plugins", "plugins/linear")
+            ),
+        )
+        .unwrap();
+        // Another registry pointing at the same repo: a different folder stays
+        // apart, the same folder merges.
+        fs::write(
+            discovery.join("mirror.json"),
+            format!(
+                r#"{{"registry_id":"mirror","entries":[{},{}]}}"#,
+                entry("figma-copy", "mirror", "./plugins/figma/"),
+                entry("notion", "mirror", "plugins/notion")
+            ),
+        )
+        .unwrap();
+
+        let catalog = load_unified_catalog(dir.path()).unwrap();
+        assert_eq!(catalog.entries.len(), 3);
+        let figma = catalog
+            .entries
+            .iter()
+            .find(|e| e.id.contains("figma"))
+            .unwrap();
+        assert_eq!(figma.sources.len(), 2);
+        assert!(
+            catalog
+                .entries
+                .iter()
+                .any(|e| e.id == "plugin/openai-plugins/linear")
+        );
+        assert!(
+            catalog
+                .entries
+                .iter()
+                .any(|e| e.id == "plugin/mirror/notion")
+        );
     }
 
     #[test]
