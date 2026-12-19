@@ -23,6 +23,8 @@ fn config_for(dir: &Path, token: Option<&str>) -> Config {
         addr: "127.0.0.1:0".into(),
         catalog_dir: dir.to_path_buf(),
         token: token.map(str::to_owned),
+        users_dir: None,
+        mount_root: "/opt/agent-os/catalog".into(),
     }
 }
 

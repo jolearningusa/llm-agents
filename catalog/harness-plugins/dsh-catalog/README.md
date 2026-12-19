@@ -9,7 +9,7 @@ DSH Cordis harness plugin for browsing, inspecting, and interacting with Agent O
   - `search` — search installed and discoverable catalog items (`GET /entries`)
   - `inspect` — read full metadata, distributions, compatibility, and security signals (`GET /entries/{id}`)
   - `list_installed` — list installed items visible to the current user (`GET /entries?lifecycle=installed`)
-  - `toggle_skill` — enable/disable a vetted skill for the current user (`POST`/`DELETE /people/{user}/skills/{name}`)
+  - `toggle_skill` — enable/disable a vetted skill for the current user (`POST /people/{user}/enable` or `/disable`)
   - `request_install` — submit an install request for admin review (`POST /requests`)
 
 ## Security boundaries

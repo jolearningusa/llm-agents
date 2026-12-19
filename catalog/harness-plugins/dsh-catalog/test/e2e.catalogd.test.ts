@@ -309,21 +309,37 @@ describe('dsh-catalog E2E against live catalogd', () => {
     )
   })
 
-  it('fails closed on missing or invalid token and maps unimplemented C1b routes cleanly', async () => {
+  it('fails closed on missing or invalid token', async () => {
     const unauthClient = new CatalogClient({ baseUrl })
     await assert.rejects(
       () => unauthClient.search(),
       (err: unknown) => err instanceof CatalogClientError && err.code === 'CATALOG_UNAUTHORIZED',
     )
+  })
 
-    const authedClient = new CatalogClient({ baseUrl, userToken: TEST_TOKEN, userId: 'alice' })
-    await assert.rejects(
-      () => authedClient.toggleSkill({ skill: 'spec-writer', enabled: true }),
-      (err: unknown) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-    )
-    await assert.rejects(
-      () => authedClient.requestInstall({ entryId: 'mcp/app.linear/linear' }),
-      (err: unknown) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-    )
+  it('toggles a skill and queues an install request against live catalogd', async () => {
+    const client = new CatalogClient({
+      baseUrl,
+      userToken: TEST_TOKEN,
+      userId: 'alice',
+      teams: ['core'],
+    })
+    const tool = createCatalogTool(client)
+    const exec = { signal: new AbortController().signal }
+
+    const toggled = JSON.parse(
+      await tool.execute({ action: 'toggle_skill', skill: 'spec-writer', enabled: true }, exec),
+    ) as { skill: string; enabled: boolean; status: string }
+    assert.deepEqual(toggled, { skill: 'spec-writer', enabled: true, status: 'updated' })
+
+    const requested = JSON.parse(
+      await tool.execute(
+        { action: 'request_install', id: 'mcp/app.linear/linear', distribution_id: 'remote-oauth' },
+        exec,
+      ),
+    ) as { requestId?: string; entryId: string; status: string }
+    assert.equal(requested.entryId, 'mcp/app.linear/linear')
+    assert.equal(requested.status, 'pending')
+    assert.ok(requested.requestId !== undefined && requested.requestId.startsWith('req-'))
   })
 })

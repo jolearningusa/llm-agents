@@ -16,6 +16,10 @@ Implemented slices:
   embedded in the binary). It calls the read APIs above. Rebuild with
   `npm ci --ignore-scripts && npm run build` in `browse/` after editing
   `browse/src/app.ts`.
+- **C1b:** `POST /people/{id}/enable` and `/disable`, `GET /people/{id}/enabled`,
+  compatibility `POST`/`DELETE /people/{id}/skills/{name}`, `.catalog-skills`
+  links when `CATALOGD_USERS_DIR` is set, and the install-request queue
+  (`POST /requests`, `GET /requests`).
 
 ```bash
 cargo test --locked

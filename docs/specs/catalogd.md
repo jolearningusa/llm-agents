@@ -1,7 +1,7 @@
 # catalogd: the Agent OS catalog service
 
-Status: Draft · slices C0 + C1a implemented (`catalogd/`, `catalog/`), plus a
-read-only browse page at `GET /browse` · Owner: Claude (agent-os
+Status: Draft · slices C0 + C1a + C1b implemented (`catalogd/`, `catalog/`),
+plus a read-only browse page at `GET /browse` · Owner: Claude (agent-os
 thread "Move Catalogd to llm-agents in Rust") · Date: 2026-12-18.
 
 Platform spec (how Agent OS uses the catalog: layers, workspaces,
@@ -55,6 +55,8 @@ part of W2 and W5.
 | `CATALOGD_ADDR` | `0.0.0.0:8075` | Listen address (the container binds its own network only) |
 | `CATALOGD_CATALOG_DIR` | `/data/catalog` | The server catalog folder (`<data>/catalog` on the host) |
 | `CATALOGD_TOKEN` (C1a) | none | Bearer token the gate and `userd` send; every route except `/healthz`, `/index.json` and the static browse assets (`/browse`, `/browse/`, `/browse/app.js`, `/browse/app.css`) refuses requests without it (returns `503` if unset, `401` if missing or wrong). The browse assets contain no catalog data |
+| `CATALOGD_USERS_DIR` (C1b) | none | Host folder of people homes (`<data>/users`). When set, enable/disable reconciles `<users>/<id>/home/.catalog-skills/`. When unset, `enabled.json` is still written and link reconciliation is skipped (homes are not mounted until agent-os wires the service) |
+| `CATALOGD_MOUNT_ROOT` (C1b) | `/opt/agent-os/catalog` | Path of the catalog as seen inside a person's DSH container. `.catalog-skills` links point here, not at `catalogd`'s own filesystem paths |
 | `CATALOGD_REFRESH_INTERVAL` (C2) | `6h` | How often configured sources are fetched for update checks |
 | `CATALOGD_UNPACKER` (C2) | `/opt/agent-os/scripts/unpack_plugins.py` | Path of the plugin unpacker |
 | `RUST_LOG` | `info` | Log filter |
@@ -106,7 +108,8 @@ weakening container isolation (AC-8) or explicit admin approval (AC-12):
     <registry-id>.json           per-registry normalized CatalogEntry[] snapshot
     merged-index.json            optional pre-merged deduplicated cache (atomic swap)
   teams/<team-id>/plugins/<name>/v<N>/   (C3) immutable team revisions, plus an `active` link
-  people/<id>/enabled.json       (C1b) what each person switched on
+  people/<id>/enabled.json       (C1b) what each person switched on or off
+  requests.json                  (C1b) non-admin install-request queue, no secrets
 ```
 
 Each person's DSH home holds `.catalog-skills/`, a folder of links that
@@ -186,7 +189,11 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 | `GET /entries?kind=&scope=&lifecycle=&trust=&harness=&hosting=&source=&q=&limit=&offset=` | Any user (filtered to platform + own teams + external when `lifecycle` includes `discovered`) | Deduplicated `CatalogEntry` v2 list (`lifecycle` defaults to `installed` for backward compatibility) |
 | `GET /entries/{*id}` | Any user (same team-scope check) | Single `CatalogEntry` v2 detail with all distributions, provenance, security signals, compatibility, and attribution (`404` if missing or outside caller's scope) |
 | `GET /registries` | Any user | Configured external directories/registries from `catalog/registries.json` plus local discovery snapshot status (counts, freshness; no secrets) |
-| `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | Self (id from gate) | `204`; updates the links in the person's `.catalog-skills` |
+| `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | Self (id from gate) | `204`; updates `people/<id>/enabled.json` and the links in the person's `.catalog-skills`. See [Per-person enable and install requests](#per-person-enable-and-install-requests) |
+| `GET /people/{id}/enabled` | Self | `{enabled, disabled, skills}`: stored prefs plus the skill slugs that would currently be linked |
+| `POST /people/{id}/skills/{name}` / `DELETE /people/{id}/skills/{name}` | Self | Compatibility aliases of enable / disable (`204`), matching the shipped `dsh-catalog` plugin and the agent-os loopback forwarder |
+| `POST /requests {entry_id, distribution_id?, reason?}` | Any user | `201` with the queued request (`status: pending`). Does not install |
+| `GET /requests` | Any user (own rows); admin sees every row | `{requests: [...]}` |
 | `GET /sources`, `POST /sources`, `DELETE /sources/{id}` | Server admin only (W2) | List, register (`source_type`, `trust_ceiling`), or remove configured external sources. Team maintainers cannot register a source |
 | `POST /sources/{id}/refresh` | Admin | Fetches latest upstream refs or discovery snapshots for the source and refreshes update status |
 | `GET /sources/{id}/plugins` | Admin | Browse plugins/skills/MCP servers discovered in the source with install & pin status |
@@ -198,6 +205,113 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 
 `GET /healthz` (no token) answers `{"status":"ok"}` for the container
 healthcheck.
+
+## Per-person enable and install requests
+
+C1b. A person switches installed catalog skills on or off for themselves.
+`catalogd` records that choice and keeps `.catalog-skills` in step. A person
+can also ask an admin to install a discovered external entry. C1b does not
+pin, unpack, or approve that install (C2).
+
+The browse page stays read-only and never calls these routes.
+
+### Identity and names
+
+- Path `{id}` is the person. It must equal `X-Agent-OS-User`. The body never
+  carries the person id, teams, or role.
+- `{id}` is a single path segment: non-empty, at most 256 bytes, no `/`, `\`,
+  NUL, `.` or `..`. Emails such as `alice@example.com` are allowed.
+- `{name}` / body `name` is a skill slug: kebab-case
+  (`[a-z0-9]+(-[a-z0-9]+)*`, at most 64 bytes).
+- Missing `X-Agent-OS-User`, or a path id that is not the caller, is `403`
+  `{"error":"forbidden"}`. An admin still changes only their own list.
+- Invalid id or slug is `400`.
+
+### Enablement
+
+Only `kind: skill` entries with `lifecycle: installed` that the caller can
+see (`platform`, or `team:<id>` for a member or admin) can be enabled.
+
+| `default_for` | Linked when |
+|---|---|
+| `everyone` | The person has not disabled the slug |
+| `opt-in` | The person has enabled the slug |
+| `none` | Never. Enable answers `404` `{"error":"catalog entry not found"}` |
+
+A discovered, staged, quarantined, deprecated, or withdrawn entry cannot be
+enabled (`404`). A skill the caller cannot see because of team scope is
+`404`, same as a missing entry.
+
+`enabled.json`:
+
+```json
+{ "enabled": ["tax-helper"], "disabled": ["spec-writer"] }
+```
+
+Enable adds the slug to `enabled` and removes it from `disabled`. Disable
+does the reverse. Writes are atomic (temporary file, then rename).
+
+When two visible skills share a slug, the team copy wins over the platform
+copy in `.catalog-skills`.
+
+### `.catalog-skills` links
+
+When `CATALOGD_USERS_DIR` is set, after each enable or disable `catalogd`
+reconciles `<users>/<id>/home/.catalog-skills/`:
+
+- Creates `home/` and `.catalog-skills/` if needed, without following a
+  symlink that escapes the users folder.
+- Each link is named with the skill slug. The target is an absolute path
+  under `CATALOGD_MOUNT_ROOT`, preferring Zone 3 `skills/<slug>`, then
+  `repo/shared/skills/<slug>`, then a team skill folder under
+  `teams/<team-id>/`.
+- The skill folder on disk must stay inside the catalog folder (no symlink
+  escape). A missing folder is skipped; the preference is still stored.
+- Stale links are removed. Reconciliation writes a staging directory, then
+  replaces `.catalog-skills`.
+
+People's containers never see `people/` or `requests.json`. They see only
+the read-only catalog mount and their own `.catalog-skills`.
+
+When `CATALOGD_USERS_DIR` is unset, enable/disable still returns `204` and
+updates `enabled.json`. Link reconciliation is skipped.
+
+### Install-request queue
+
+`POST /requests` queues admin review of an entry the caller can see whose
+`lifecycle` is `discovered`. It does not install, pin, or unpack.
+
+| Field | Rule |
+|---|---|
+| `entry_id` | Required. Canonical id of a visible entry |
+| `distribution_id` | Optional. Must match a distribution on that entry |
+| `reason` | Optional. At most 500 characters. Stored, never logged |
+
+`201` body: `{id, entry_id, distribution_id?, reason?, status: "pending", requested_by, requested_at}`.
+`requested_by` is `X-Agent-OS-User`. `id` is `req-` plus a unique suffix.
+
+An already `installed` entry is `409` `{"error":"already installed"}`. Any
+other non-discovered lifecycle is `400` `{"error":"entry is not requestable"}`.
+A missing or out-of-scope entry is `404` `{"error":"catalog entry not found"}`.
+A second pending request from the same person for the same `entry_id`
+returns the existing row with `200`.
+
+`GET /requests` returns `{requests: [...]}`. A non-admin sees only their own
+rows. Queue file: `<catalog>/requests.json`, atomic replace.
+
+C2 consumes this queue when an admin pins and unpacks. C1b does not add
+approve or deny routes.
+
+### Failures
+
+| Failure | Behavior |
+|---|---|
+| Caller is not the path person, or user header missing | `403` `{"error":"forbidden"}` |
+| Bad person id, skill slug, JSON body, or request field | `400` |
+| Skill or entry missing, not enable-able, or outside scope | `404` `{"error":"catalog entry not found"}` |
+| Request for an installed entry | `409` `{"error":"already installed"}` |
+| Users folder unreadable while reconciling links | `503` `{"error":"catalog unavailable"}`; `enabled.json` is left as written only if the preference write had not finished; a failed reconcile after a successful preference write still returns `503` so the caller can retry |
+| Catalog folder unreadable | `503` `{"error":"catalog unavailable"}` |
 
 ## Browse page
 
@@ -353,7 +467,12 @@ complementary paths** that share the same DSH formats and validation pipeline:
   auto-upgrades.
 - Person id, team membership and roles come from the gate's authenticated
   headers, never from the request body. A person changes only their own
-  enabled list.
+  enabled list. Enable and disable refuse a path id that is not the caller.
+- `.catalog-skills` link targets stay under `CATALOGD_MOUNT_ROOT`. Skill
+  folders used as sources must resolve inside the catalog folder. Person
+  ids cannot contain path separators.
+- Install-request `reason` is stored for the admin reviewer and is never
+  written to logs.
 - Source credentials are named by `auth_env` (an environment variable name);
   `sources.json` never holds a secret.
 - Writes are atomic: stage in a temporary folder, validate, then rename or
@@ -379,6 +498,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | `CATALOGD_TOKEN` unset on protected route | `503 Service Unavailable` `{"error":"authentication not configured"}` (fail closed; `/healthz`, `/index.json` and the browse assets keep working) |
 | Unknown `/browse/...` path | `404` `{"error":"not found"}`. The path is not used to read a file |
 | Missing or invalid bearer token | `401 Unauthorized` `{"error":"unauthorized"}` |
+| Enable/disable for another person, or missing `X-Agent-OS-User` | `403` `{"error":"forbidden"}` |
+| Install request for an already installed entry | `409` `{"error":"already installed"}` |
 | Malformed or path-escaping discovery snapshot | Skipped with a content-free warning log; remaining valid snapshots and Zone 1 entries are still served |
 | Team publish clashes with a git-backed name | `409 Conflict` |
 
@@ -388,7 +509,7 @@ complementary paths** that share the same DSH formats and validation pipeline:
 |---|---|---|
 | C0 (done) | Crate, `GET /healthz`, `GET /index.json` from the catalog folder, Dockerfile, CI with image smoke test | Serves the index for AC-15 |
 | C1a (done) | `CATALOGD_TOKEN` bearer auth, gate identity headers, `CatalogEntry` v2 unified schema + v1 compatibility, `catalog/registries.json` + `catalog/catalog.json`, Zone 1 + Zone 2 loader/deduplicator, `GET /entries` (with unified filters & team scoping), `GET /entries/{*id}`, `GET /registries` | Foundation for AC-2, unified catalog view |
-| C1b | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue | AC-2 |
+| C1b | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
 | C2 | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
 | C3 | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
 | C4 | agent-os wiring (compose service, deploy submodule init), only if needed | — |

@@ -149,10 +149,11 @@ export class CatalogClient implements CatalogService {
     if (user.length === 0 || /[/?#\r\n\0]/.test(user) || user === '.' || user === '..') {
       throw new CatalogClientError('CATALOG_INVALID_ARGS', 'Invalid user identifier for toggle_skill')
     }
-    const method = input.enabled ? 'POST' : 'DELETE'
-    const path = `/people/${encodeURIComponent(user)}/skills/${encodeURIComponent(skill)}`
-    await this.requestAction(method, path, {
+    const action = input.enabled ? 'enable' : 'disable'
+    const path = `/people/${encodeURIComponent(user)}/${action}`
+    await this.requestAction('POST', path, {
       auth: true,
+      body: { name: skill },
       signal,
       notImplementedHint: 'Per-person skill toggling is not yet enabled on this catalogd instance',
     })
@@ -268,7 +269,9 @@ export class CatalogClient implements CatalogService {
       return undefined
     }
     const detail = await this.readErrorMessage(response)
-    if (response.status === 404 || response.status === 405 || response.status === 501) {
+    // 405/501 still mean an older catalogd without C1b. A 404 is a missing
+    // skill or entry now that the C1b routes exist.
+    if (response.status === 405 || response.status === 501) {
       throw new CatalogClientError('CATALOG_NOT_IMPLEMENTED', options.notImplementedHint, response.status)
     }
     throw this.mapError(response.status, detail)
