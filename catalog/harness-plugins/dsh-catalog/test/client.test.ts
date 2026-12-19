@@ -98,7 +98,7 @@ describe('CatalogClient validation and security invariants', () => {
 })
 
 describe('CatalogClient user-scoped actions and error mapping', () => {
-  it('toggles a skill via POST (enable) and DELETE (disable)', async () => {
+  it('toggles a skill via POST /people/{id}/enable and /disable', async () => {
     const { fetch, requests } = createMockFetch(() => ({ status: 204 }))
     const client = new CatalogClient(
       { baseUrl: 'http://catalogd:8075', userToken: 'user-tok', userId: 'alice' },
@@ -108,13 +108,15 @@ describe('CatalogClient user-scoped actions and error mapping', () => {
     const enabled = await client.toggleSkill({ skill: 'spec-writer', enabled: true })
     assert.deepEqual(enabled, { skill: 'spec-writer', enabled: true, status: 'updated' })
     assert.equal(requests[0].method, 'POST')
-    assert.equal(requests[0].url, 'http://catalogd:8075/people/alice/skills/spec-writer')
+    assert.equal(requests[0].url, 'http://catalogd:8075/people/alice/enable')
     assert.equal(requests[0].headers.authorization, 'Bearer user-tok')
+    assert.deepEqual(JSON.parse(requests[0].body ?? '{}'), { name: 'spec-writer' })
 
     const disabled = await client.toggleSkill({ skill: 'spec-writer', enabled: false })
     assert.deepEqual(disabled, { skill: 'spec-writer', enabled: false, status: 'updated' })
-    assert.equal(requests[1].method, 'DELETE')
-    assert.equal(requests[1].url, 'http://catalogd:8075/people/alice/skills/spec-writer')
+    assert.equal(requests[1].method, 'POST')
+    assert.equal(requests[1].url, 'http://catalogd:8075/people/alice/disable')
+    assert.deepEqual(JSON.parse(requests[1].body ?? '{}'), { name: 'spec-writer' })
   })
 
   it('submits an install request via POST /requests', async () => {
@@ -143,9 +145,9 @@ describe('CatalogClient user-scoped actions and error mapping', () => {
     })
   })
 
-  it('maps 404/405/501 on action routes to CATALOG_NOT_IMPLEMENTED', async () => {
-    const { fetch } = createMockFetch(() => ({ status: 404, body: { error: 'not found' } }))
-    const client = new CatalogClient({ baseUrl: 'http://catalogd:8075', userToken: 'user-tok' }, fetch)
+  it('maps 405/501 on action routes to CATALOG_NOT_IMPLEMENTED and 404 to CATALOG_NOT_FOUND', async () => {
+    const { fetch } = createMockFetch(() => ({ status: 501, body: { error: 'not implemented' } }))
+    const client = new CatalogClient({ baseUrl: 'http://catalogd:8075', userToken: 'user-tok', userId: 'alice' }, fetch)
 
     await assert.rejects(
       () => client.toggleSkill({ skill: 'spec-writer', enabled: true }),
@@ -154,6 +156,16 @@ describe('CatalogClient user-scoped actions and error mapping', () => {
     await assert.rejects(
       () => client.requestInstall({ entryId: 'mcp/app.linear/linear' }),
       (err: unknown) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
+    )
+
+    const missing = createMockFetch(() => ({ status: 404, body: { error: 'catalog entry not found' } }))
+    const missingClient = new CatalogClient(
+      { baseUrl: 'http://catalogd:8075', userToken: 'user-tok', userId: 'alice' },
+      missing.fetch,
+    )
+    await assert.rejects(
+      () => missingClient.toggleSkill({ skill: 'spec-writer', enabled: true }),
+      (err: unknown) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_FOUND',
     )
   })
 
