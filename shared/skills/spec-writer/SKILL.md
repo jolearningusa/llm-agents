@@ -35,12 +35,13 @@ Keep each section short and decisive. Prefer tables for contracts, limits and er
 3. **Options and recommendation**: when the user asks "reuse X or build our own?",
    compare 2–4 real options in a table (constraint conflicts, cost, lock-in) and
    recommend one with the reason. Name the long-term path (e.g. adapters later).
-4. **Components and processes**: a small ASCII diagram; who owns which process,
-   how it starts/stops, trust boundaries.
+4. **Components and processes**: a Mermaid diagram (see Diagrams below); who owns
+   which process, how it starts/stops, trust boundaries.
 5. **Interface contract**: endpoints/commands/events with method, path, purpose,
    success code; request/response shapes; ID format; idempotency keys.
-6. **State machine and concurrency**: states, transitions, terminal states, what is
-   persisted on each, concurrency caps, cancel semantics, retry policy.
+6. **State machine and concurrency**: a Mermaid `stateDiagram-v2` of the states,
+   transitions and terminal states; then what is persisted on each, concurrency caps,
+   cancel semantics, retry policy.
 7. **Limits**: a table of sizes, counts and timeouts with the error each one produces.
 8. **Errors**: a table of stable error codes, when they occur, and what the user sees.
    Never surface upstream exception text.
@@ -53,6 +54,39 @@ Keep each section short and decisive. Prefer tables for contracts, limits and er
 12. **Implementation slices**: ordered PRs, each independently verifiable; mark what
     stays blocked on prerequisites.
 13. **Open decisions for review**: 1–3 questions, each with the recommended answer.
+
+### Diagrams
+
+Every spec has diagrams, written as Mermaid fenced code blocks (```` ```mermaid ````).
+GitHub renders them in Markdown files, PR descriptions, issues and comments, so
+reviewers see the picture and the diff stays plain text. Don't use ASCII art or
+image files for anything Mermaid can draw.
+
+| Spec content | Diagram |
+| --- | --- |
+| Components, processes, trust boundaries (section 4) | `flowchart LR` with a `subgraph` per host, container or trust zone |
+| A request or job crossing components (section 5) | `sequenceDiagram`, one per main flow, errors as `alt`/`opt` |
+| Lifecycle of a job, session or record (section 6) | `stateDiagram-v2` |
+| Stored data and relations (section 10) | `erDiagram` |
+| Options compared (section 3), when the shapes differ | one small `flowchart` per option |
+| Implementation slices and dependencies (section 12) | `flowchart TD` (or `gantt` when dates matter) |
+
+Rules:
+
+- At least one diagram per spec: a component `flowchart`, plus a `sequenceDiagram`
+  for every API or multi-step flow and a `stateDiagram-v2` for anything with states.
+- Put each diagram next to the text it explains, with one sentence saying what to
+  look at. The diagram illustrates the text; contracts, limits and errors still live
+  in tables.
+- Keep one diagram readable: about 15 nodes at most; split it rather than grow it.
+- Use the same names as the text and code (service names, endpoints, states).
+- Quote labels that contain spaces, slashes, parentheses or non-ASCII text
+  (`A["catalogd (Rust)"]`), and don't use `end` as a bare node id.
+- Stick to types GitHub renders reliably (flowchart, sequence, state, ER, class,
+  gantt). Skip styling, themes and `click` links; GitHub ignores or blocks them.
+- Before pushing, check each diagram renders: open the file on GitHub (or the PR's
+  rich diff), or run `npx -y @mermaid-js/mermaid-cli -i <file>.md -o /tmp/out.md`
+  when available. A Mermaid syntax error shows as a red error box, not a picture.
 
 When the repo separates design and engineering docs, put sections 1–3 and 9 in the design
 doc and 4–8, 10–12 in the engineering implementation doc, both in the same PR as each
@@ -76,6 +110,8 @@ Open the PR body with a plain-language section before the repo template headings
 - **What this PR is**: one sentence a non-author can understand.
 - **What changed**: the files touched, plus a `git diff --stat` block.
 - **What it decides**: 3–5 numbered decisions.
+- **Diagram**: repeat the spec's main Mermaid diagram so the PR page shows the design
+  at a glance.
 - **Evidence**: commands run with their real output (CLI results), CI run link, and
   screenshots or page results for UI work. For a docs-only spec, show the doc-check
   output and say which later PR will bring CLI/web evidence.

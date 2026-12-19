@@ -20,7 +20,10 @@ self-learning pass.
    (same log)
 3. Open the PR body with a plain-language summary and real evidence (CLI output, CI
    link, screenshots). (same log)
+4. Visualize the design with Mermaid diagrams (components, flows, states, data);
+   GitHub renders them. User request, 2026-12-19; now part of SKILL.md "Diagrams".
 
 ## Changelog
 
+- 2026-12-19: specs use Mermaid diagrams instead of ASCII art (SKILL.md "Diagrams"), at the user's request.
 - 2026-12-11: initial version with knowledge sources, logging and self-learning pass.
