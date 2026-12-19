@@ -56,9 +56,10 @@ function createStubService(): CatalogService & { calls: string[] } {
 }
 
 describe('catalog Cordis plugin and agent tool', () => {
-  it('mounts CatalogClientService on ctx and registers the catalog tool via apply()', () => {
+  it('provides CatalogClientService on ctx and registers the catalog tool via apply()', () => {
     let registered: ToolDefinition<unknown> | undefined
     const cleanups: (() => void | Promise<void>)[] = []
+    const provided: { name: string; value: unknown }[] = []
     const ctx: CordisContext = {
       tools: {
         register(tool) {
@@ -69,19 +70,46 @@ describe('catalog Cordis plugin and agent tool', () => {
         assert.deepEqual(deps, ['catalogClient'])
         cb(ctx)
       },
+      provide(name, value) {
+        provided.push({ name, value })
+        if (name === 'catalogClient') {
+          ctx.catalogClient = value as CatalogService
+        }
+        return () => {
+          if (name === 'catalogClient' && ctx.catalogClient === value) {
+            delete ctx.catalogClient
+          }
+        }
+      },
       effect(cb) {
         const dispose = cb()
         if (typeof dispose === 'function') cleanups.push(dispose)
       },
     }
 
-    new CatalogClientService(ctx, { baseUrl: 'http://catalogd:8075' })
-    assert.ok(ctx.catalogClient !== undefined)
+    const service = new CatalogClientService(ctx, { baseUrl: 'http://catalogd:8075' })
+    assert.deepEqual(
+      provided.map((entry) => entry.name),
+      ['catalogClient'],
+    )
+    assert.equal(provided[0]?.value, service)
+    assert.equal(ctx.catalogClient, service)
 
     applyTools(ctx)
     assert.equal(registered?.name, 'catalog')
 
     for (const fn of cleanups) fn()
+    assert.equal(ctx.catalogClient, undefined)
+  })
+
+  it('refuses to mount catalogClient by assignment when provide is missing', () => {
+    const ctx: CordisContext = {
+      inject() {},
+    }
+    assert.throws(
+      () => new CatalogClientService(ctx, { baseUrl: 'http://catalogd:8075' }),
+      /ctx\.provide/,
+    )
     assert.equal(ctx.catalogClient, undefined)
   })
 

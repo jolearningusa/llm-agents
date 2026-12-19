@@ -1,8 +1,9 @@
 /**
  * Cordis host service for `@jolearningusa/dsh-catalog`.
  *
- * Mounts `ctx.catalogClient` backed by `CatalogClient` using only user-scoped
- * credentials. Admin operations and `CATALOGD_TOKEN` are intentionally absent.
+ * Registers `catalogClient` with `ctx.provide()` and backs it with
+ * `CatalogClient` using only user-scoped credentials. Admin operations and
+ * `CATALOGD_TOKEN` are intentionally absent.
  */
 
 import { CatalogClient, CatalogClientError } from './client.ts'
@@ -42,12 +43,13 @@ export default class CatalogClientService implements CatalogService {
       ...config,
       baseUrl: config.baseUrl ?? DEFAULT_CONFIG.baseUrl,
     })
-    ctx.catalogClient = this
+    if (typeof ctx.provide !== 'function') {
+      throw new Error('catalogClient requires ctx.provide()')
+    }
+    const unprovide = ctx.provide('catalogClient', this)
     ctx.effect?.(() => () => {
       this.lifetime.abort(new Error('catalogClient service disposed'))
-      if (ctx.catalogClient === this) {
-        delete ctx.catalogClient
-      }
+      unprovide()
     })
   }
 
