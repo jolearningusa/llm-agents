@@ -1,7 +1,8 @@
 # catalogd: the Agent OS catalog service
 
 Status: Draft · slices C0 + C1a + C1b + C2 implemented (`catalogd/`, `catalog/`),
-plus a read-only browse page at `GET /browse` · Owner: Claude (agent-os
+plus a read-only browse page at `GET /browse` · C3 specified below,
+implementation in this change · Owner: Claude (agent-os
 thread "Move Catalogd to llm-agents in Rust") · Date: 2026-12-18.
 
 Platform spec (how Agent OS uses the catalog: layers, workspaces,
@@ -41,7 +42,7 @@ part of W2 and W5.
 |---|---|
 | Source | `catalogd/`: Cargo crate (`Cargo.toml`, `Cargo.lock` committed, `rust-toolchain.toml` pinning Rust 1.97.0), unit tests in `src/`, HTTP tests in `tests/`, `Dockerfile`, `deny.toml` |
 | CI | `.github/workflows/catalogd.yml`, on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses, RustSec advisories, crate sources), `docker build`, and a smoke test of the image (`/healthz` up, missing index answers 404). agent-os CI does not build or test `catalogd` |
-| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds `yaml-rust2` (YAML 1.2 parse, no tag evaluation) for Docker MCP `server.yaml`, and `reqwest` with `rustls` for HTTP registries so the runtime image stays a single binary. Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. C2 also allows the extra licenses those crates pull in (`ISC`, `Zlib`, `MIT-0`, `CDLA-Permissive-2.0`). The browse page adds no crate |
+| Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds `yaml-rust2` (YAML 1.2 parse, no tag evaluation) for Docker MCP `server.yaml`, and `reqwest` with `rustls` for HTTP registries so the runtime image stays a single binary. C3 adds `sha2` for revision content hashes. Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. C2 also allows the extra licenses those crates pull in (`ISC`, `Zlib`, `MIT-0`, `CDLA-Permissive-2.0`). The browse page adds no crate |
 | The browse page | Static files under `catalogd/browse/` (`index.html`, `app.css`, `src/app.ts`). The TypeScript compiler (`typescript` on npm, dev-only, pinned in `catalogd/browse/package-lock.json`) writes `catalogd/browse/dist/app.js`. That built script, the HTML and the CSS are compiled into the binary with `include_str!` and served from `catalogd`. No Node process at runtime. The product page `/__gate/catalog` stays in agent-os's gate |
 | Image | Two stages: `rust:1.97.0-slim-trixie` builds, `debian:trixie-slim` runs as a non-root user (uid 10075) with `git`, `python3` and CA certificates. Listens on `8075`. The build stage copies `browse/index.html`, `browse/app.css` and `browse/dist/app.js` next to the crate so they can be embedded. The runtime image still contains only the binary |
 | How agent-os gets it | Its `llm-agents` submodule pin is the `catalogd` version it runs; bumping it is a normal agent-os PR. That pin is separate from `CATALOG_REF`, the branch of catalog content agent-os's deploy checks out into `<data>/catalog/repo` |
@@ -177,6 +178,7 @@ Protected routes read caller identity strictly from gate-injected headers
 | `X-Agent-OS-User` | Authenticated person ID / email |
 | `X-Agent-OS-Teams` | Comma-separated list of team slugs the caller belongs to |
 | `X-Agent-OS-Role` | `admin` or `user` (default `user` when omitted) |
+| `X-Agent-OS-Maintainer-Teams` (C3) | Comma-separated team slugs the caller maintains. Write routes for Path B require this or `admin` |
 
 Entries with `scope: team:<team-id>` are returned only when `X-Agent-OS-Role`
 is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
@@ -201,8 +203,9 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 | `POST /sources/{id}/install {entry_id\|plugin, distribution_id?, commit\|pinned_ref, default_for?, confirm_hooks?}` | Admin | Validates and unpacks the item at the pinned commit/digest onto the server. See [C2 sources, sync, and pinned install](#c2-sources-sync-and-pinned-install) |
 | `GET /updates` | Admin | Lists installed plugins with newer upstream commits, diff summary, and hook/MCP change flags |
 | `POST /plugins/{name}/upgrade {commit}` / `POST /plugins/{name}/rollback` | Admin | Explicitly upgrades an installed plugin to a reviewed commit, or rolls back to `previous_commit` |
-| `GET /teams/{team}/plugins`, `POST /teams/{team}/plugins`, `PUT /teams/{team}/plugins/{name}`, `DELETE /teams/{team}/plugins/{name}` | Team maintainer | List, publish, update (new immutable revision), or unpublish `catalogd`-managed team plugins |
-| `POST /teams/{team}/plugins/{name}/rollback {version}` | Team maintainer | Switches the team plugin's `active` pointer to a previous revision |
+| `GET /teams/{team}/plugins`, `POST /teams/{team}/plugins`, `PUT /teams/{team}/plugins/{name}`, `DELETE /teams/{team}/plugins/{name}` | Team maintainer (admin may act for any team) | List, publish, update (new immutable revision), or unpublish `catalogd`-managed team plugins. See [C3 team publishing](#c3-team-publishing) |
+| `POST /teams/{team}/plugins/{name}/rollback {version}` | Team maintainer | Switches the team plugin's `active` pointer to a previous approved revision |
+| `POST /teams/{team}/plugins/{name}/approve {version?}` | Server admin | Approves a quarantined Path B revision that added hooks or `.mcp.json` |
 
 `GET /healthz` (no token) answers `{"status":"ok"}` for the container
 healthcheck.
@@ -556,6 +559,131 @@ source adapters (`source_type`):
   `unpack_plugins.py`, updates the pin, and retains `previous_commit` for
   one-click rollback (`POST /plugins/{name}/rollback`).
 
+## C3 team publishing
+
+C3. Team maintainers publish Path B skills and plugins through `catalogd`.
+Each publish writes an immutable revision. Hooks or `.mcp.json` stay
+quarantined until a server admin approves them. The browse page stays
+read-only and never calls these routes.
+
+### Authorization
+
+Every C3 route requires the bearer token. `{team}` is a kebab-case team slug.
+
+| Call | Who |
+|---|---|
+| `GET /teams/{team}/plugins` | Admin, or a member of `{team}` (`X-Agent-OS-Teams`) |
+| `POST` / `PUT` / `DELETE` / rollback | Admin, or a maintainer of `{team}` (`X-Agent-OS-Maintainer-Teams`) |
+| approve | Admin only |
+
+A non-member listing another team's plugins gets `404` `{"error":"not found"}`.
+A member who is not a maintainer gets `403` `{"error":"forbidden"}` on writes.
+Identity still comes from gate headers, never the body. Missing
+`X-Agent-OS-User` on a write is `403`.
+
+### Publish body
+
+`POST /teams/{team}/plugins` and `PUT /teams/{team}/plugins/{name}`:
+
+| Field | Rule |
+|---|---|
+| `name` | Required on POST. Kebab-case slug. PUT uses the path name; a body `name` if present must match |
+| `kind` | `skill` (default) or `plugin` |
+| `skill_md` | Required for `kind: skill`. `SKILL.md` text whose frontmatter `name` equals the slug |
+| `files` | Optional map of relative paths to UTF-8 text. Paths cannot be absolute, contain `..`, or escape the revision folder |
+| `default_for` | `everyone`, `opt-in` (default), or `none` |
+
+A skill publish stores `SKILL.md` at the revision root. Extra `files` may add
+references. A plugin publish requires a Claude, Codex, or Agent Plugins 1.0
+manifest in `files`. `catalogd` runs the same path-safety checks as C2
+(no symlink escape). Invalid names, bodies, or files are `400`.
+
+`POST` of a name that already has revisions is `409` `{"error":"plugin already exists"}`.
+`PUT` of a missing name is `404`.
+
+### Responses
+
+`GET /teams/{team}/plugins` returns `{ "plugins": [ ... ] }`. Each plugin has
+`name`, `kind`, `active_version` (or `null`), `lifecycle`, `default_for`, and
+`revisions` (`version`, `lifecycle`, `published_by`, `published_at`,
+`content_sha256`).
+
+`POST` returns `201` with the new revision (`name`, `version`, `kind`,
+`lifecycle`, `default_for`, `published_by`, `published_at`, `content_sha256`,
+`active_version`). `PUT`, rollback, and approve return `200` with the same
+shape. `DELETE` returns `204`.
+
+Approve body is `{ "version": N }`. When `version` is omitted, the latest
+quarantined revision is approved. Rollback body is `{ "version": N }`.
+
+A harness plugin is detected by `cordis.yml` in the revision. That revision
+is quarantined the same way as hooks or `.mcp.json`.
+
+### Storage
+
+```text
+teams/<team-id>/plugins/<name>/v<N>/     immutable revision files
+teams/<team-id>/plugins/<name>/v<N>/revision.json
+teams/<team-id>/plugins/<name>/active    symlink to the approved revision
+```
+
+`revision.json`:
+
+```json
+{
+  "version": 1,
+  "published_by": "alice@example.com",
+  "published_at": "2026-12-18T00:00:00Z",
+  "content_sha256": "<hex>",
+  "kind": "skill",
+  "lifecycle": "installed",
+  "default_for": "opt-in"
+}
+```
+
+`content_sha256` is SHA-256 over the sorted relative paths and file bytes.
+Writes stage in a temporary folder, then rename. A failed write leaves the
+previous `active` revision in place. Revisions are never overwritten.
+
+If the revision contains `hooks/hooks.json`, `.mcp.json`, or is a harness
+plugin, `lifecycle` is `quarantined` and `active` is not flipped. The previous
+approved revision stays active. `POST .../approve` sets that revision to
+`installed` and flips `active`. Approving a missing or already installed
+revision is `404` or `409`.
+
+`DELETE` removes the `active` link and marks the plugin withdrawn. Revision
+folders stay on disk. `POST .../rollback` `{ "version": 2 }` flips `active`
+to that approved revision. A quarantined or missing version is `400` or `404`.
+
+### Catalog view and clash rule
+
+`catalogd` loads each team's `active` revision as a Zone 3 `CatalogEntry`:
+`id` `team/<team-id>/<kind>/<name>`, `scope` `team:<team-id>`,
+`origin` `team_managed`, `trust_tier` `team_reviewed`. Quarantined plugins
+with no active revision appear as `lifecycle: quarantined` to team members
+and admins, and cannot be enabled.
+
+Within the same team, an installed Path A (git-backed) entry wins. A Path B
+publish whose slug matches an active Path A skill or plugin in that team is
+`409` `{"error":"name clashes with a git-backed entry"}`. Path A is a Zone 1
+or C2 installed entry with `scope: team:<team-id>` and origin other than
+`team_managed`.
+
+C1b `.catalog-skills` links resolve a team skill from
+`teams/<team-id>/skills/<slug>`, from `teams/<team-id>/plugins/<name>/active/`
+when that folder holds `SKILL.md`, or from `active/skills/<slug>`.
+
+### Failures
+
+| Failure | Behavior |
+|---|---|
+| Non-member GET, or unknown team plugin | `404` `{"error":"not found"}` |
+| Member who is not a maintainer on a write | `403` `{"error":"forbidden"}` |
+| Bad team slug, plugin name, body, or file path | `400` |
+| POST of an existing Path B name | `409` `{"error":"plugin already exists"}` |
+| Clash with a git-backed team name | `409` `{"error":"name clashes with a git-backed entry"}` |
+| Catalog folder unreadable | `503` `{"error":"catalog unavailable"}` |
+
 ## Team skill and plugin publishing
 
 Teams can publish and maintain their own skill sets and plugins through **two
@@ -636,7 +764,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | Enable/disable for another person, or missing `X-Agent-OS-User` | `403` `{"error":"forbidden"}` |
 | Install request for an already installed entry | `409` `{"error":"already installed"}` |
 | Malformed or path-escaping discovery snapshot | Skipped with a content-free warning log; remaining valid snapshots and Zone 1 entries are still served |
-| Team publish clashes with a git-backed name | `409 Conflict` |
+| Team publish clashes with a git-backed name | `409` `{"error":"name clashes with a git-backed entry"}` |
+| Path B write by a team member who is not a maintainer | `403` `{"error":"forbidden"}` |
 
 ## Slices
 
@@ -645,8 +774,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | C0 (done) | Crate, `GET /healthz`, `GET /index.json` from the catalog folder, Dockerfile, CI with image smoke test | Serves the index for AC-15 |
 | C1a (done) | `CATALOGD_TOKEN` bearer auth, gate identity headers, `CatalogEntry` v2 unified schema + v1 compatibility, `catalog/registries.json` + `catalog/catalog.json`, Zone 1 + Zone 2 loader/deduplicator, `GET /entries` (with unified filters & team scoping), `GET /entries/{*id}`, `GET /registries` | Foundation for AC-2, unified catalog view |
 | C1b (done) | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
-| C2 (this change) | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
-| C3 | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
+| C2 (done) | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
+| C3 (this change) | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
 | C4 | agent-os wiring (compose service, deploy submodule init), only if needed | — |
 
 Each slice is one PR here (spec change first when behavior changes), then an

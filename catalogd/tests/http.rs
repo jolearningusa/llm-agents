@@ -317,6 +317,7 @@ async fn protected_routes_fail_closed_when_token_unset() {
         "/entries/spec-writer",
         "/registries",
         "/sources",
+        "/teams/core/plugins",
     ] {
         let (status, _, body) = send(&cfg, path, &[]).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "path {path}");

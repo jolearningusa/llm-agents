@@ -26,6 +26,12 @@ Implemented slices:
   `POST /plugins/{name}/upgrade` and `/rollback`. Registry adapters write
   Zone 2 snapshots under `discovery/`. Installs pin a 40-character commit and
   run `CATALOGD_UNPACKER`.
+- **C3:** Path B team publishing. `GET`/`POST /teams/{team}/plugins`,
+  `PUT`/`DELETE /teams/{team}/plugins/{name}`,
+  `POST /teams/{team}/plugins/{name}/rollback` and `/approve`. Maintainers
+  are identified by `X-Agent-OS-Maintainer-Teams`. Revisions live under
+  `teams/<team>/plugins/<name>/v<N>/` with an `active` link. Hooks,
+  `.mcp.json`, and harness plugins stay quarantined until an admin approves.
 
 ```bash
 cargo test --locked

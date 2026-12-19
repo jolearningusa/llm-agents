@@ -16,13 +16,28 @@ use serde_json::json;
 pub const HEADER_USER: &str = "x-agent-os-user";
 pub const HEADER_TEAMS: &str = "x-agent-os-teams";
 pub const HEADER_ROLE: &str = "x-agent-os-role";
+pub const HEADER_MAINTAINER_TEAMS: &str = "x-agent-os-maintainer-teams";
 
 /// Authenticated caller identity extracted from gate headers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallerIdentity {
     pub user: Option<String>,
     pub teams: BTreeSet<String>,
+    pub maintainer_teams: BTreeSet<String>,
     pub is_admin: bool,
+}
+
+impl CallerIdentity {
+    /// True when the caller may list Path B plugins for `team`.
+    pub fn can_list_team(&self, team: &str) -> bool {
+        self.is_admin || self.teams.contains(team)
+    }
+
+    /// True when the caller may publish, update, roll back, or unpublish
+    /// Path B plugins for `team`.
+    pub fn can_maintain_team(&self, team: &str) -> bool {
+        self.is_admin || self.maintainer_teams.contains(team)
+    }
 }
 
 impl CallerIdentity {
@@ -110,17 +125,8 @@ pub fn authenticate(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    let teams = headers
-        .get(HEADER_TEAMS)
-        .and_then(|v| v.to_str().ok())
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+    let teams = parse_team_header(headers, HEADER_TEAMS);
+    let maintainer_teams = parse_team_header(headers, HEADER_MAINTAINER_TEAMS);
 
     let is_admin = headers
         .get(HEADER_ROLE)
@@ -131,8 +137,23 @@ pub fn authenticate(
     Ok(CallerIdentity {
         user,
         teams,
+        maintainer_teams,
         is_admin,
     })
+}
+
+fn parse_team_header(headers: &HeaderMap, name: &str) -> BTreeSet<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -197,6 +218,7 @@ mod tests {
         );
         headers.insert(HEADER_USER, HeaderValue::from_static("alice@example.com"));
         headers.insert(HEADER_TEAMS, HeaderValue::from_static("core, data , "));
+        headers.insert(HEADER_MAINTAINER_TEAMS, HeaderValue::from_static("core, "));
         headers.insert(HEADER_ROLE, HeaderValue::from_static("user"));
 
         let id = authenticate(&headers, Some("tok")).unwrap();
@@ -208,6 +230,11 @@ mod tests {
         assert!(id.can_view_scope("team:data"));
         assert!(!id.can_view_scope("team:finance"));
         assert!(!id.can_view_scope("unknown:scope"));
+        assert!(id.can_list_team("core"));
+        assert!(id.can_maintain_team("core"));
+        assert!(id.can_list_team("data"));
+        assert!(!id.can_maintain_team("data"));
+        assert!(!id.can_list_team("finance"));
     }
 
     #[test]

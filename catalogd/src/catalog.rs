@@ -155,12 +155,14 @@ pub fn load_unified_catalog(catalog_dir: &Path) -> Result<UnifiedCatalog, Catalo
         .collect();
 
     let zone3_entries = load_installed_zone(&canonical_root);
+    let team_entries = crate::teams::load_team_entries(&canonical_root);
     let (zone2_entries, snapshot_meta) = load_discovery_zone(&canonical_root, &trust_ceilings);
 
     let mut merged = Vec::new();
     for entry in zone1_entries
         .into_iter()
         .chain(zone3_entries)
+        .chain(team_entries)
         .chain(zone2_entries)
     {
         merge_into(&mut merged, entry);
@@ -294,6 +296,11 @@ fn scan_shared_skills(canonical_repo: &Path, skills_dir: &Path) -> Vec<CatalogEn
     }
 
     entries
+}
+
+/// Parses plain `key: value` YAML frontmatter without tag evaluation.
+pub(crate) fn parse_skill_frontmatter(text: &str) -> BTreeMap<String, String> {
+    parse_simple_frontmatter(text)
 }
 
 /// Parses plain `key: value` YAML frontmatter without tag evaluation.
@@ -774,6 +781,7 @@ mod tests {
         CallerIdentity {
             user: Some("alice".to_owned()),
             teams: teams.iter().map(|t| (*t).to_owned()).collect(),
+            maintainer_teams: BTreeSet::new(),
             is_admin: false,
         }
     }
@@ -782,6 +790,7 @@ mod tests {
         CallerIdentity {
             user: Some("root".to_owned()),
             teams: BTreeSet::new(),
+            maintainer_teams: BTreeSet::new(),
             is_admin: true,
         }
     }

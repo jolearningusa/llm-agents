@@ -12,6 +12,8 @@
 //!   non-admin install-request queue.
 //! - Slice C2: admin source registry, discovery sync, pinned install, updates,
 //!   upgrade, and rollback.
+//! - Slice C3: Path B team publishing with immutable revisions, quarantine of
+//!   hooks/MCP, and the git-backed clash rule.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +26,7 @@ pub mod requests;
 pub mod schema;
 pub mod sources;
 pub mod sync;
+pub mod teams;
 mod unpack;
 
 use std::{
@@ -50,6 +53,10 @@ use crate::{
         InstallBody, RegisterSourceBody, Runtime, SourceError, UpgradeBody, delete_source,
         install_plugin, list_source_plugins, list_sources, list_updates, refresh_id,
         register_source, require_admin, rollback_plugin, upgrade_plugin,
+    },
+    teams::{
+        PublishBody, TeamError, VersionBody, approve_plugin, list_plugins, publish_plugin,
+        rollback_plugin as rollback_team_plugin, unpublish_plugin,
     },
 };
 
@@ -181,6 +188,22 @@ pub fn router(config: &Config) -> Router {
         .route("/updates", get(get_updates))
         .route("/plugins/{name}/upgrade", post(upgrade_installed))
         .route("/plugins/{name}/rollback", post(rollback_installed))
+        .route(
+            "/teams/{team}/plugins",
+            get(get_team_plugins).post(post_team_plugin),
+        )
+        .route(
+            "/teams/{team}/plugins/{name}",
+            axum::routing::put(put_team_plugin).delete(delete_team_plugin),
+        )
+        .route(
+            "/teams/{team}/plugins/{name}/rollback",
+            post(rollback_team_plugin_route),
+        )
+        .route(
+            "/teams/{team}/plugins/{name}/approve",
+            post(approve_team_plugin_route),
+        )
         .with_state(AppState {
             catalog_dir: config.catalog_dir.clone(),
             token: config.token.clone(),
@@ -796,6 +819,170 @@ async fn rollback_installed(
         Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
         Ok(Err(err)) => source_error(err),
         Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+fn team_error(err: TeamError) -> Response {
+    match err {
+        TeamError::Forbidden => {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
+        }
+        TeamError::NotFound => {
+            (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response()
+        }
+        TeamError::Invalid => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid request" })),
+        )
+            .into_response(),
+        TeamError::Exists => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "plugin already exists" })),
+        )
+            .into_response(),
+        TeamError::Clash => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "name clashes with a git-backed entry" })),
+        )
+            .into_response(),
+        TeamError::NotQuarantined => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "revision is not quarantined" })),
+        )
+            .into_response(),
+        TeamError::Unavailable => {
+            tracing::error!("team plugin store unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "catalog unavailable" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn get_team_plugins(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(team): AxumPath<String>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || list_plugins(&catalog_dir, &caller, &team)).await {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
+    }
+}
+
+async fn post_team_plugin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(team): AxumPath<String>,
+    Json(body): Json<PublishBody>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        publish_plugin(&catalog_dir, &caller, &team, &body, None)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::CREATED, Json(body)).into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
+    }
+}
+
+async fn put_team_plugin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((team, name)): AxumPath<(String, String)>,
+    Json(body): Json<PublishBody>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        publish_plugin(&catalog_dir, &caller, &team, &body, Some(&name))
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
+    }
+}
+
+async fn delete_team_plugin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((team, name)): AxumPath<(String, String)>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || unpublish_plugin(&catalog_dir, &caller, &team, &name))
+        .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
+    }
+}
+
+async fn rollback_team_plugin_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((team, name)): AxumPath<(String, String)>,
+    Json(body): Json<VersionBody>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        rollback_team_plugin(&catalog_dir, &caller, &team, &name, &body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
+    }
+}
+
+async fn approve_team_plugin_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((team, name)): AxumPath<(String, String)>,
+    body: Option<Json<VersionBody>>,
+) -> Response {
+    let caller = match authenticate(&headers, state.token.as_deref()) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    match tokio::task::spawn_blocking(move || {
+        approve_plugin(&catalog_dir, &caller, &team, &name, &body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => team_error(err),
+        Err(_) => team_error(TeamError::Unavailable),
     }
 }
 
