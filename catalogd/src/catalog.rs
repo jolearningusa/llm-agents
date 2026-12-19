@@ -154,10 +154,15 @@ pub fn load_unified_catalog(catalog_dir: &Path) -> Result<UnifiedCatalog, Catalo
         .map(|r| (r.id.clone(), r.trust_ceiling))
         .collect();
 
+    let zone3_entries = load_installed_zone(&canonical_root);
     let (zone2_entries, snapshot_meta) = load_discovery_zone(&canonical_root, &trust_ceilings);
 
     let mut merged = Vec::new();
-    for entry in zone1_entries.into_iter().chain(zone2_entries) {
+    for entry in zone1_entries
+        .into_iter()
+        .chain(zone3_entries)
+        .chain(zone2_entries)
+    {
         merge_into(&mut merged, entry);
     }
 
@@ -311,6 +316,43 @@ fn parse_simple_frontmatter(text: &str) -> BTreeMap<String, String> {
         }
     }
     BTreeMap::new()
+}
+
+/// Loads Zone 3 installed entries written by C2 pinned unpacks.
+fn load_installed_zone(canonical_root: &Path) -> Vec<CatalogEntry> {
+    let path = canonical_root.join("installed.json");
+    if !path.is_file() || !is_within_root(canonical_root, &path) {
+        return Vec::new();
+    }
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(err) => {
+            tracing::warn!(kind = ?err.kind(), "failed to read installed.json");
+            return Vec::new();
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct InstalledFile {
+        #[serde(default)]
+        entries: Vec<CatalogEntry>,
+    }
+    match serde_json::from_slice::<InstalledFile>(&bytes) {
+        Ok(file) => file
+            .entries
+            .into_iter()
+            .map(|mut entry| {
+                entry.lifecycle = Lifecycle::Installed;
+                if entry.name.is_none() {
+                    entry.name = Some(entry.slug.clone());
+                }
+                entry
+            })
+            .collect(),
+        Err(_) => {
+            tracing::warn!("skipping malformed installed.json");
+            Vec::new()
+        }
+    }
 }
 
 /// Loads Zone 2 snapshots from `<catalog_dir>/discovery/`.

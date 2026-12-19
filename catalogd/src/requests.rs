@@ -94,7 +94,7 @@ fn save_file(catalog_dir: &Path, file: &RequestFile) -> Result<(), RequestError>
     Ok(())
 }
 
-fn rfc3339_now() -> String {
+pub(crate) fn rfc3339_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -216,6 +216,22 @@ pub fn submit_request(
     file.requests.push(req.clone());
     save_file(catalog_dir, &file)?;
     Ok((req, true))
+}
+
+/// Mark pending C1b requests for `entry_id` as installed after a C2 pin.
+pub fn mark_requests_installed(catalog_dir: &Path, entry_id: &str) -> Result<(), RequestError> {
+    let mut file = load_file(catalog_dir)?;
+    let mut changed = false;
+    for req in &mut file.requests {
+        if req.entry_id == entry_id && req.status == "pending" {
+            req.status = "installed".to_owned();
+            changed = true;
+        }
+    }
+    if changed {
+        save_file(catalog_dir, &file)?;
+    }
+    Ok(())
 }
 
 pub fn list_requests(

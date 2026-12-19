@@ -25,6 +25,8 @@ fn config_for(dir: &Path, token: Option<&str>) -> Config {
         token: token.map(str::to_owned),
         users_dir: None,
         mount_root: "/opt/agent-os/catalog".into(),
+        unpacker: "/opt/agent-os/scripts/unpack_plugins.py".into(),
+        refresh_interval: std::time::Duration::from_secs(6 * 60 * 60),
     }
 }
 
@@ -297,7 +299,7 @@ async fn missing_index_is_404_not_a_crash() {
 #[tokio::test]
 async fn unknown_routes_are_404() {
     let dir = tempfile::tempdir().unwrap();
-    let (status, _, _) = send(&config_for(dir.path(), None), "/sources", &[]).await;
+    let (status, _, _) = send(&config_for(dir.path(), None), "/no-such-route", &[]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -310,7 +312,12 @@ async fn protected_routes_fail_closed_when_token_unset() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_for(dir.path(), None);
 
-    for path in ["/entries", "/entries/spec-writer", "/registries"] {
+    for path in [
+        "/entries",
+        "/entries/spec-writer",
+        "/registries",
+        "/sources",
+    ] {
         let (status, _, body) = send(&cfg, path, &[]).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "path {path}");
         assert!(body.contains("authentication not configured"));

@@ -10,17 +10,26 @@
 //!   those read APIs. The page adds no admin action.
 //! - Slice C1b: per-person enable/disable, `.catalog-skills` links, and the
 //!   non-admin install-request queue.
+//! - Slice C2: admin source registry, discovery sync, pinned install, updates,
+//!   upgrade, and rollback.
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
 mod browse;
 pub mod catalog;
+mod git;
 pub mod people;
 pub mod requests;
 pub mod schema;
+pub mod sources;
+pub mod sync;
+mod unpack;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -37,6 +46,11 @@ use crate::{
     catalog::{EntryQuery, RegistryListResponse, load_unified_catalog},
     people::{PeopleError, enabled_state, set_enabled},
     requests::{InstallRequestBody, RequestError, list_requests, submit_request},
+    sources::{
+        InstallBody, RegisterSourceBody, Runtime, SourceError, UpgradeBody, delete_source,
+        install_plugin, list_source_plugins, list_sources, list_updates, refresh_id,
+        register_source, require_admin, rollback_plugin, upgrade_plugin,
+    },
 };
 
 /// Runtime settings, read from the environment by [`Config::from_env`].
@@ -56,12 +70,18 @@ pub struct Config {
     /// Catalog path as seen inside a person's DSH container
     /// (`CATALOGD_MOUNT_ROOT`, default `/opt/agent-os/catalog`).
     pub mount_root: String,
+    /// Plugin unpacker (`CATALOGD_UNPACKER`).
+    pub unpacker: PathBuf,
+    /// How often sources and registries are refreshed (`CATALOGD_REFRESH_INTERVAL`).
+    pub refresh_interval: Duration,
 }
 
 impl Config {
     pub const DEFAULT_ADDR: &'static str = "0.0.0.0:8075";
     pub const DEFAULT_CATALOG_DIR: &'static str = "/data/catalog";
     pub const DEFAULT_MOUNT_ROOT: &'static str = "/opt/agent-os/catalog";
+    pub const DEFAULT_UNPACKER: &'static str = "/opt/agent-os/scripts/unpack_plugins.py";
+    pub const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
     /// Builds the config from a variable lookup, so tests need not touch the
     /// process environment.
@@ -78,6 +98,14 @@ impl Config {
             mount_root: lookup("CATALOGD_MOUNT_ROOT")
                 .filter(|p| !p.is_empty())
                 .unwrap_or_else(|| Self::DEFAULT_MOUNT_ROOT.to_owned()),
+            unpacker: lookup("CATALOGD_UNPACKER")
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| Self::DEFAULT_UNPACKER.to_owned())
+                .into(),
+            refresh_interval: lookup("CATALOGD_REFRESH_INTERVAL")
+                .as_deref()
+                .and_then(parse_refresh_interval)
+                .unwrap_or(Self::DEFAULT_REFRESH_INTERVAL),
         }
     }
 
@@ -92,6 +120,38 @@ struct AppState {
     token: Option<String>,
     users_dir: Option<PathBuf>,
     mount_root: String,
+    unpacker: PathBuf,
+}
+
+fn parse_refresh_interval(raw: &str) -> Option<Duration> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(hours) = raw.strip_suffix('h') {
+        return hours
+            .parse::<u64>()
+            .ok()
+            .map(|n| Duration::from_secs(n * 3600));
+    }
+    if let Some(mins) = raw.strip_suffix('m') {
+        return mins
+            .parse::<u64>()
+            .ok()
+            .map(|n| Duration::from_secs(n * 60));
+    }
+    if let Some(secs) = raw.strip_suffix('s') {
+        return secs.parse::<u64>().ok().map(Duration::from_secs);
+    }
+    raw.parse::<u64>().ok().map(Duration::from_secs)
+}
+
+/// Periodic C2 refresh used by `main`. Failures are logged and skipped.
+pub async fn refresh_loop(config: Config) {
+    loop {
+        sources::refresh_all(config.catalog_dir.clone()).await;
+        tokio::time::sleep(config.refresh_interval).await;
+    }
 }
 
 /// The HTTP routes of `catalogd`.
@@ -113,11 +173,20 @@ pub fn router(config: &Config) -> Router {
             post(enable_skill_alias).delete(disable_skill_alias),
         )
         .route("/requests", post(create_request).get(get_requests))
+        .route("/sources", get(get_sources).post(post_source))
+        .route("/sources/{id}", axum::routing::delete(delete_source_route))
+        .route("/sources/{id}/refresh", post(refresh_source))
+        .route("/sources/{id}/plugins", get(get_source_plugins))
+        .route("/sources/{id}/install", post(install_source_plugin))
+        .route("/updates", get(get_updates))
+        .route("/plugins/{name}/upgrade", post(upgrade_installed))
+        .route("/plugins/{name}/rollback", post(rollback_installed))
         .with_state(AppState {
             catalog_dir: config.catalog_dir.clone(),
             token: config.token.clone(),
             users_dir: config.users_dir.clone(),
             mount_root: config.mount_root.clone(),
+            unpacker: config.unpacker.clone(),
         })
 }
 
@@ -486,6 +555,250 @@ async fn create_request(
     }
 }
 
+fn source_error(err: SourceError) -> Response {
+    match err {
+        SourceError::Forbidden => {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
+        }
+        SourceError::Invalid => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid request" })),
+        )
+            .into_response(),
+        SourceError::NotFound => {
+            (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response()
+        }
+        SourceError::Duplicate => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "source already exists" })),
+        )
+            .into_response(),
+        SourceError::Confirmation(payload) => (StatusCode::CONFLICT, Json(payload)).into_response(),
+        SourceError::UnpackFailed => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unpack failed" })),
+        )
+            .into_response(),
+        SourceError::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "catalog unavailable" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn admin_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<crate::auth::CallerIdentity, Response> {
+    let caller =
+        authenticate(headers, state.token.as_deref()).map_err(IntoResponse::into_response)?;
+    require_admin(&caller).map_err(source_error)?;
+    Ok(caller)
+}
+
+async fn get_sources(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || list_sources(&catalog_dir)).await {
+        Ok(Ok(file)) => (StatusCode::OK, Json(file)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn post_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RegisterSourceBody>,
+) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || register_source(&catalog_dir, &body)).await {
+        Ok(Ok(record)) => (StatusCode::CREATED, Json(record)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn delete_source_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    match tokio::task::spawn_blocking(move || delete_source(&catalog_dir, &id)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn refresh_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    let rt = Runtime {
+        catalog_dir: &catalog_dir,
+        unpacker: &unpacker,
+        mount_root: &mount_root,
+    };
+    match refresh_id(&rt, &id).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(err) => source_error(err),
+    }
+}
+
+async fn get_source_plugins(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &catalog_dir,
+            unpacker: &unpacker,
+            mount_root: &mount_root,
+        };
+        list_source_plugins(&rt, &id)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn install_source_plugin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<InstallBody>,
+) -> Response {
+    let caller = match admin_caller(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &catalog_dir,
+            unpacker: &unpacker,
+            mount_root: &mount_root,
+        };
+        install_plugin(&rt, &caller, &id, &body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn get_updates(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = admin_caller(&state, &headers).await {
+        return resp;
+    }
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &catalog_dir,
+            unpacker: &unpacker,
+            mount_root: &mount_root,
+        };
+        list_updates(&rt)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn upgrade_installed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<UpgradeBody>,
+) -> Response {
+    let caller = match admin_caller(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &catalog_dir,
+            unpacker: &unpacker,
+            mount_root: &mount_root,
+        };
+        upgrade_plugin(&rt, &caller, &name, &body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn rollback_installed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let caller = match admin_caller(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let catalog_dir = state.catalog_dir.clone();
+    let unpacker = state.unpacker.clone();
+    let mount_root = state.mount_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &catalog_dir,
+            unpacker: &unpacker,
+            mount_root: &mount_root,
+        };
+        rollback_plugin(&rt, &caller, &name)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
 async fn get_requests(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let caller = match authenticate(&headers, state.token.as_deref()) {
         Ok(c) => c,
@@ -518,6 +831,11 @@ mod tests {
         assert_eq!(config.token, None);
         assert_eq!(config.users_dir, None);
         assert_eq!(config.mount_root, "/opt/agent-os/catalog");
+        assert_eq!(
+            config.unpacker,
+            PathBuf::from("/opt/agent-os/scripts/unpack_plugins.py")
+        );
+        assert_eq!(config.refresh_interval, Duration::from_secs(6 * 60 * 60));
     }
 
     #[test]
@@ -528,6 +846,8 @@ mod tests {
             "CATALOGD_TOKEN" => Some("secret-token".into()),
             "CATALOGD_USERS_DIR" => Some("/tmp/users".into()),
             "CATALOGD_MOUNT_ROOT" => Some("/opt/catalog".into()),
+            "CATALOGD_UNPACKER" => Some("/tmp/unpack.py".into()),
+            "CATALOGD_REFRESH_INTERVAL" => Some("30m".into()),
             _ => None,
         });
         assert_eq!(config.addr, "127.0.0.1:9000");
@@ -535,6 +855,8 @@ mod tests {
         assert_eq!(config.token.as_deref(), Some("secret-token"));
         assert_eq!(config.users_dir, Some(PathBuf::from("/tmp/users")));
         assert_eq!(config.mount_root, "/opt/catalog");
+        assert_eq!(config.unpacker, PathBuf::from("/tmp/unpack.py"));
+        assert_eq!(config.refresh_interval, Duration::from_secs(30 * 60));
     }
 
     #[test]

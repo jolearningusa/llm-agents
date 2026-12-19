@@ -27,6 +27,8 @@ fn config_for(catalog: &Path, users: Option<&Path>) -> Config {
         token: Some(TEST_TOKEN.into()),
         users_dir: users.map(Path::to_path_buf),
         mount_root: "/opt/agent-os/catalog".into(),
+        unpacker: "/opt/agent-os/scripts/unpack_plugins.py".into(),
+        refresh_interval: std::time::Duration::from_secs(6 * 60 * 60),
     }
 }
 
@@ -427,6 +429,8 @@ async fn c1b_routes_require_bearer_token() {
         token: Some(TEST_TOKEN.into()),
         users_dir: None,
         mount_root: "/opt/agent-os/catalog".into(),
+        unpacker: "/opt/agent-os/scripts/unpack_plugins.py".into(),
+        refresh_interval: std::time::Duration::from_secs(6 * 60 * 60),
     };
     let (status, _) = send(
         &cfg,

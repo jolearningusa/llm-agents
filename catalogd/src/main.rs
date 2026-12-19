@@ -8,6 +8,7 @@ async fn main() -> std::io::Result<()> {
         .init();
 
     let config = Config::from_env();
+    tokio::spawn(catalogd::refresh_loop(config.clone()));
     let listener = tokio::net::TcpListener::bind(&config.addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "catalogd listening");
     axum::serve(listener, router(&config))
