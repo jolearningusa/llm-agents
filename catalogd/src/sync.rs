@@ -400,6 +400,16 @@ fn parse_marketplace_plugins(
         if plugin.get("lspServers").is_some() {
             entry.components.lsp_servers.push("lsp".to_owned());
         }
+        // Skill-bundle plugins (`strict: false`, e.g. anthropics/skills) list
+        // their skill folders; record the names so the catalog shows them.
+        if let Some(skills) = plugin.get("skills").and_then(Value::as_array) {
+            entry.components.skills = skills
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(|p| p.trim_end_matches('/').rsplit('/').next())
+                .filter_map(slugify)
+                .collect();
+        }
         if let Some(map) = renames
             && let Some(Value::String(old)) = map.get(name)
             && let Some(alias) = slugify(old)
@@ -570,10 +580,16 @@ async fn http_get_json(url: &str, auth_env: Option<&str>) -> Result<Value, SyncE
         .map_err(|_| SyncError::Failed)
 }
 
+/// Where the MCP Registry v0.1 API puts a server's status.
+const MCP_REGISTRY_OFFICIAL_META: &str = "io.modelcontextprotocol.registry/official";
+
 fn mcp_status_active(server: &Value) -> bool {
     let status = server
-        .get("status")
+        .get("_meta")
+        .and_then(|m| m.get(MCP_REGISTRY_OFFICIAL_META))
+        .and_then(|m| m.get("status"))
         .and_then(Value::as_str)
+        .or_else(|| server.get("status").and_then(Value::as_str))
         .or_else(|| {
             server
                 .get("server")
@@ -584,19 +600,80 @@ fn mcp_status_active(server: &Value) -> bool {
     status.eq_ignore_ascii_case("active")
 }
 
-async fn sync_mcp_registry(catalog_dir: &Path, registry: &RegistryConfig) -> Result<(), SyncError> {
-    let mut url = registry.url.clone();
-    if !url.contains('?') {
-        url.push_str("?version=latest&include_deleted=true");
-    } else if !url.contains("include_deleted") {
-        url.push_str("&version=latest&include_deleted=true");
+/// Servers asked for per MCP Registry page (the registry's maximum is 100).
+const MCP_REGISTRY_PAGE_LIMIT: usize = 100;
+/// Upper bound on pages per sync, so a registry that never stops returning a
+/// cursor cannot keep the refresh loop busy forever (200 x 100 servers).
+const MCP_REGISTRY_MAX_PAGES: usize = 200;
+
+/// Percent-encodes a query value (RFC 3986 unreserved characters pass).
+fn encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
     }
-    let body = http_get_json(&url, registry.auth_env.as_deref()).await?;
-    let servers = body
-        .get("servers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    out
+}
+
+/// The first-page URL of an MCP Registry listing: `version=latest`,
+/// `include_deleted=true` and the page size, unless the configured URL
+/// already sets them.
+fn mcp_registry_base_url(configured: &str) -> String {
+    let mut url = configured.to_owned();
+    let mut add = |param: &str| {
+        let key = param.split('=').next().unwrap_or(param);
+        if !url.contains(&format!("{key}=")) {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(param);
+        }
+    };
+    add("version=latest");
+    add("include_deleted=true");
+    add(&format!("limit={MCP_REGISTRY_PAGE_LIMIT}"));
+    url
+}
+
+/// Fetches every page of an MCP Registry listing by following
+/// `metadata.nextCursor`. A failed page fails the whole sync, so a partial
+/// list never replaces the previous snapshot.
+async fn fetch_mcp_registry_servers(registry: &RegistryConfig) -> Result<Vec<Value>, SyncError> {
+    let base = mcp_registry_base_url(&registry.url);
+    let mut servers = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MCP_REGISTRY_MAX_PAGES {
+        let url = match &cursor {
+            Some(c) => format!("{base}&cursor={}", encode_query_value(c)),
+            None => base.clone(),
+        };
+        let body = http_get_json(&url, registry.auth_env.as_deref()).await?;
+        if let Some(page) = body.get("servers").and_then(Value::as_array) {
+            servers.extend(page.iter().cloned());
+        }
+        let next = body
+            .get("metadata")
+            .and_then(|m| m.get("nextCursor"))
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        match next {
+            Some(next) if cursor.as_deref() != Some(next.as_str()) => cursor = Some(next),
+            _ => return Ok(servers),
+        }
+    }
+    tracing::warn!(
+        registry = %registry.id,
+        pages = MCP_REGISTRY_MAX_PAGES,
+        "MCP Registry page cap reached; snapshot is partial"
+    );
+    Ok(servers)
+}
+
+async fn sync_mcp_registry(catalog_dir: &Path, registry: &RegistryConfig) -> Result<(), SyncError> {
+    let servers = fetch_mcp_registry_servers(registry).await?;
     let mut entries = Vec::new();
     for server in servers {
         if !mcp_status_active(&server) {
@@ -607,8 +684,9 @@ async fn sync_mcp_registry(catalog_dir: &Path, registry: &RegistryConfig) -> Res
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let slug_src = name.rsplit('/').next().unwrap_or(name);
-        let Some(slug) = slugify(slug_src) else {
+        // The whole reverse-DNS name: thousands of servers share a last
+        // segment such as `mcp`, and the slug is the entry id.
+        let Some(slug) = slugify(name) else {
             continue;
         };
         let desc = inner
@@ -857,4 +935,30 @@ pub fn sync_custom_git_source(
     let _ = fs::remove_dir_all(&work);
     write_snapshot(catalog_dir, source_id, entries)?;
     Ok(commit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{encode_query_value, mcp_registry_base_url};
+
+    #[test]
+    fn mcp_registry_base_url_adds_missing_params_once() {
+        assert_eq!(
+            mcp_registry_base_url("https://r.example/v0.1/servers"),
+            "https://r.example/v0.1/servers?version=latest&include_deleted=true&limit=100"
+        );
+        assert_eq!(
+            mcp_registry_base_url("https://r.example/v0.1/servers?limit=20&version=latest"),
+            "https://r.example/v0.1/servers?limit=20&version=latest&include_deleted=true"
+        );
+    }
+
+    #[test]
+    fn cursor_is_percent_encoded() {
+        assert_eq!(
+            encode_query_value("ai.acepath/stem-tutor:1.0.0"),
+            "ai.acepath%2Fstem-tutor%3A1.0.0"
+        );
+        assert_eq!(encode_query_value("a b&c=d"), "a%20b%26c%3Dd");
+    }
 }

@@ -9,7 +9,7 @@
 //!   file name and error kind logged, never file contents.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -158,15 +158,16 @@ pub fn load_unified_catalog(catalog_dir: &Path) -> Result<UnifiedCatalog, Catalo
     let team_entries = crate::teams::load_team_entries(&canonical_root);
     let (zone2_entries, snapshot_meta) = load_discovery_zone(&canonical_root, &trust_ceilings);
 
-    let mut merged = Vec::new();
+    let mut merger = Merger::default();
     for entry in zone1_entries
         .into_iter()
         .chain(zone3_entries)
         .chain(team_entries)
         .chain(zone2_entries)
     {
-        merge_into(&mut merged, entry);
+        merger.merge(entry);
     }
+    let mut merged = merger.entries;
 
     for entry in &mut merged {
         fill_compatibility(entry);
@@ -493,19 +494,87 @@ fn sanitize_discovery_entry(
 }
 
 /// Deduplicates and merges `incoming` into `entries`.
-fn merge_into(entries: &mut Vec<CatalogEntry>, mut incoming: CatalogEntry) {
-    if let Some(repo) = incoming.canonical_repo.as_deref() {
-        incoming.canonical_repo = normalize_repo_url(repo);
+/// Cross-registry deduplicator. Merges each incoming entry into the first
+/// earlier entry that `is_same_logical_item` matches, like a linear scan, but
+/// looks candidates up by key so a large registry (the MCP Registry lists
+/// tens of thousands of servers) stays fast. Every key an entry has ever had
+/// points at its index; candidates are a superset and are checked exactly.
+#[derive(Default)]
+struct Merger {
+    entries: Vec<CatalogEntry>,
+    /// Lower-cased id, alias, or `registry:entry` source key -> entry indexes.
+    names: HashMap<String, Vec<usize>>,
+    /// Normalized canonical repo -> entry indexes.
+    repos: HashMap<String, Vec<usize>>,
+}
+
+impl Merger {
+    fn merge(&mut self, mut incoming: CatalogEntry) {
+        if let Some(repo) = incoming.canonical_repo.as_deref() {
+            incoming.canonical_repo = normalize_repo_url(repo);
+        }
+        let mut candidates: Vec<usize> = entry_name_keys(&incoming)
+            .iter()
+            .filter_map(|k| self.names.get(k))
+            .flatten()
+            .copied()
+            .chain(
+                incoming
+                    .canonical_repo
+                    .as_ref()
+                    .and_then(|r| self.repos.get(r))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let found = candidates
+            .into_iter()
+            .find(|&i| is_same_logical_item(&self.entries[i], &incoming));
+        let index = match found {
+            Some(i) => {
+                merge_two_entries(&mut self.entries[i], incoming);
+                i
+            }
+            None => {
+                self.entries.push(incoming);
+                self.entries.len() - 1
+            }
+        };
+        self.register(index);
     }
 
-    if let Some(existing) = entries
-        .iter_mut()
-        .find(|e| is_same_logical_item(e, &incoming))
-    {
-        merge_two_entries(existing, incoming);
-    } else {
-        entries.push(incoming);
+    fn register(&mut self, index: usize) {
+        let entry = &self.entries[index];
+        for key in entry_name_keys(entry) {
+            let slot = self.names.entry(key).or_default();
+            if !slot.contains(&index) {
+                slot.push(index);
+            }
+        }
+        if let Some(repo) = entry.canonical_repo.clone() {
+            let slot = self.repos.entry(repo).or_default();
+            if !slot.contains(&index) {
+                slot.push(index);
+            }
+        }
     }
+}
+
+/// Every lower-cased name `is_same_logical_item` compares: id, aliases and
+/// `registry:entry` source keys.
+fn entry_name_keys(entry: &CatalogEntry) -> Vec<String> {
+    std::iter::once(entry.id.to_ascii_lowercase())
+        .chain(entry.aliases.iter().map(|a| a.to_ascii_lowercase()))
+        .chain(
+            entry
+                .sources
+                .iter()
+                .map(|s| format!("{}:{}", s.registry_id, s.registry_entry_id).to_ascii_lowercase()),
+        )
+        .collect()
 }
 
 fn is_same_logical_item(a: &CatalogEntry, b: &CatalogEntry) -> bool {
