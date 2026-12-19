@@ -34,6 +34,22 @@
       "notes": "Resolves local paths, url, and git-subdir indirections at pinned SHAs; honors renames and marks lspServers unsupported on DSH."
     },
     {
+      "id": "anthropic-skills",
+      "title": "Anthropic Agent Skills",
+      "category": "official_directory",
+      "source_type": "claude_marketplace_git",
+      "url": "https://github.com/anthropics/skills.git",
+      "homepage": "https://github.com/anthropics/skills",
+      "ref": "main",
+      "manifest_path": ".claude-plugin/marketplace.json",
+      "trust_ceiling": "official_directory",
+      "enabled": true,
+      "sync_mode": "scheduled",
+      "attribution_required": false,
+      "license_policy": "open",
+      "notes": "Anthropic's public Agent Skills repo (SKILL.md folders under skills/), listed as skill-bundle plugins in its marketplace.json. Some skills (docx, pdf, pptx, xlsx) are source-available, not open source; check each skill's LICENSE.txt before installing."
+    },
+    {
       "id": "mcp-registry",
       "title": "Official MCP Registry",
       "category": "public_registry",

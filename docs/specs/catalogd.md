@@ -131,7 +131,16 @@ with seamless v1 reader compatibility) and `<data>/catalog/discovery/*.json`.
   Linear or Playwright) appears in multiple external directories/registries,
   `catalogd` merges them by canonical `id`, normalized `canonical_repo`, or
   `aliases` into one logical `CatalogEntry` with selectable `distributions[]`
-  and multi-source `sources[]`.
+  and multi-source `sources[]`. A shared `canonical_repo` merges two entries
+  only when they come from different registries and sit at the same folder
+  of that repo (`sources[].path`, empty for the repo root): one registry
+  lists many plugins from its own repo (OpenAI plugins, `anthropics/skills`),
+  and monorepos such as `modelcontextprotocol/servers` hold many servers.
+  The merge looks candidates up by id, alias,
+  `registry:entry` source key and repo instead of scanning every entry, so
+  a catalog with tens of thousands of discovered entries still answers
+  `GET /entries` in well under a second; the result is the same as a scan
+  (first earlier match wins).
 - **End-user discovery + request-install:** Regular users on `/__gate/catalog`
   can browse and search the unified view (including Zone 2 `discovered` items)
   with trust and compatibility badges, and submit an install request for
@@ -423,10 +432,10 @@ and `scope: external`.
 | Adapter | Sync |
 |---|---|
 | `git_plugins` | Walk the mirror for `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, root Agent Plugins 1.0 `plugin.json`, or loose `SKILL.md` |
-| `claude_marketplace_git` | Parse `.claude-plugin/marketplace.json` (`local`, `url`, `git-subdir` + `sha`, `renames`). `lspServers` → DSH `unsupported` |
+| `claude_marketplace_git` | Parse `.claude-plugin/marketplace.json` (`local`, `url`, `git-subdir` + `sha`, `renames`). `lspServers` → DSH `unsupported`. A skill-bundle plugin's `skills` list (`strict: false`, as in `anthropics/skills`) fills `components.skills` with the folder names |
 | `openai_marketplace_git` | Parse `.agents/plugins/marketplace.json`, root `plugin.json` / `mcp.json`, and `.codex-plugin/plugin.json` |
 | `docker_mcp_git` | Parse `servers/*/server.yaml` with `yaml-rust2`. Use `source.commit` and OCI `image`. No Docker Hub scrape |
-| `mcp_registry_http` | `GET` with `version=latest&include_deleted=true`. Keep `status == "active"` only |
+| `mcp_registry_http` | `GET` with `version=latest&include_deleted=true&limit=100`, then follow `metadata.nextCursor` (`&cursor=`) until it is absent, at most 200 pages (20,000 servers; a warning is logged when the cap is hit). A failed page fails the sync, so the previous snapshot stays. Keep only servers whose status is `active`, read from `_meta["io.modelcontextprotocol.registry/official"].status` (v0.1), falling back to a top-level `status`. The slug is the whole server name (`io.github.acme/mcp` → `io-github-acme-mcp`), because thousands of servers share a last segment such as `mcp` |
 | `skills_sh_http` | Optional. Honor `auth_env`. Drop `isDuplicate`. Cap trust at `community_unverified`. Skills with `scripts/` get `has_skill_scripts` |
 | `glama_http` | Disabled unless the registry is enabled. Requires `auth_env`. Snapshot stays server-local |
 | `manual_only` | No automated sync |
@@ -491,10 +500,10 @@ source adapters (`source_type`):
 | Adapter (`source_type`) | Target Directory / Registry | Sync & Pinning Mechanism | Notes / Constraints |
 |---|---|---|---|
 | `git_plugins` | Custom admin git repos | `git fetch` mirror; walks `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, Agent Plugins 1.0 `plugin.json`, or loose `SKILL.md` | Existing C2 behavior |
-| `claude_marketplace_git` | Anthropic Official (`anthropics/claude-plugins-official`, `claude.ai/plugins`) | `git fetch` mirror + parse `.claude-plugin/marketplace.json` (`local`, `url`, `git-subdir` + `sha`, `renames`, `strict: false` / `lspServers`) | Target third-party repos cloned lazily on admin inspect/install at pinned `sha`; `lspServers` marked `unsupported` on DSH |
+| `claude_marketplace_git` | Anthropic Official (`anthropics/claude-plugins-official`, `claude.ai/plugins`) and Anthropic Agent Skills (`anthropics/skills`, registry id `anthropic-skills`) | `git fetch` mirror + parse `.claude-plugin/marketplace.json` (`local`, `url`, `git-subdir` + `sha`, `renames`, `strict: false` / `lspServers`) | Target third-party repos cloned lazily on admin inspect/install at pinned `sha`; `lspServers` marked `unsupported` on DSH |
 | `openai_marketplace_git` | OpenAI Plugins (`openai/plugins`, `chatgpt.com/plugins`, `.agents/plugins/marketplace.json`) | `git fetch` mirror + parse `.agents/plugins/marketplace.json`, portable Agent Plugins 1.0 root `plugin.json` / `mcp.json`, and legacy `.codex-plugin/plugin.json` | Covers skills-only, remote Streamable HTTP + OAuth 2.1, and combined bundles |
 | `docker_mcp_git` | Docker MCP Catalog (`docker/mcp-registry`, `hub.docker.com/u/mcp`) | `git fetch` mirror + parse `servers/*/server.yaml` (`source.commit`, OCI `image`, `config.{parameters,secrets}`, `remote`/`oauth`) | No Docker Hub scraping; DSH execution requires a host/sandbox MCP gateway (native on VM harnesses) |
-| `mcp_registry_http` | Official MCP Registry (`registry.modelcontextprotocol.io/v0.1/servers`) | Incremental REST sync (`version=latest&updated_since=<cursor>&include_deleted=true`) into `discovery/mcp-registry.json` | Must filter `status == "active"` (deprecated versions can still have `isLatest: true`) |
+| `mcp_registry_http` | Official MCP Registry (`registry.modelcontextprotocol.io/v0.1/servers`) | Full paged REST sync (`version=latest&include_deleted=true&limit=100&cursor=<nextCursor>`) into `discovery/mcp-registry.json`; `updated_since` incremental sync is a later optimization | Must filter `status == "active"` (deprecated versions can still have `isLatest: true`); about 20,000 servers as of 2026-12 |
 | `skills_sh_http` | Skills.sh / Agent Skills (`skills.sh/api/v1/skills`, `github.com/agentskills`) | Optional auth-gated REST sync (`auth_env`) alongside curated git mirrors | Capped at `community_unverified`; filter `isDuplicate != true`; quarantine skills containing `scripts/` |
 | `glama_http` | Glama (`glama.ai/api/mcp/v1/{servers,connectors}`) | **Disabled by default**; optional server-local-only sync (`GLAMA_API_KEY` via `auth_env`) into `discovery/glama.json` | **API Data License:** requires visible Glama attribution + backlink; `license_policy: display-only-no-git-redist` (never committed to git) |
 | `manual_only` | Smithery (`smithery.ai`) | No automated HTTP sync or live federation; admin imports underlying GitHub repo or remote URL manually | Documented public Smithery API shut down on 2026-10-31 |
@@ -812,3 +821,8 @@ npm run build
 2. Publish a prebuilt image to GHCR from this repo's CI instead of building on
    the server? Recommended: not until agent-os wires the service (C4); the
    server already builds the DSH image locally.
+3. The official MCP Registry lists about 100,000 active servers (2026-12-19),
+   so the 200-page cap keeps only the first 20,000 by name. Search the rest
+   live (`GET …/servers?search=`) when a person searches the catalog, instead
+   of snapshotting everything? Recommended: yes, as a later slice; the
+   curated Docker MCP Catalog covers the common servers meanwhile.

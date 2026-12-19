@@ -493,7 +493,12 @@ async fn repo_checked_in_catalog_and_registries_parse_cleanly() {
     assert_eq!(status, StatusCode::OK);
     let regs_val: Value = serde_json::from_str(&body).unwrap();
     let regs = regs_val["registries"].as_array().unwrap();
-    assert_eq!(regs.len(), 7);
+    assert_eq!(regs.len(), 8);
+
+    let skills = regs.iter().find(|r| r["id"] == "anthropic-skills").unwrap();
+    assert_eq!(skills["enabled"], true);
+    assert_eq!(skills["source_type"], "claude_marketplace_git");
+    assert_eq!(skills["url"], "https://github.com/anthropics/skills.git");
 
     // Verify approved defaults: Glama disabled + attribution/no-git-redist, Smithery manual_only.
     let glama = regs.iter().find(|r| r["id"] == "glama").unwrap();

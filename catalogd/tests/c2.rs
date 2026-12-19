@@ -182,6 +182,86 @@ fn serve_json(body: &'static str) -> String {
     format!("http://{addr}/v0.1/servers")
 }
 
+/// Serves one JSON body per request, in order, and records each request line.
+fn serve_json_pages(pages: Vec<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    thread::spawn(move || {
+        for body in pages {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            log.lock()
+                .unwrap()
+                .push(request.lines().next().unwrap_or_default().to_owned());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{addr}/v0.1/servers"), seen)
+}
+
+#[tokio::test]
+async fn mcp_registry_sync_follows_next_cursor() {
+    let catalog = tempfile::tempdir().unwrap();
+    let unpacker = write_unpacker(catalog.path());
+    fs::create_dir_all(catalog.path().join("repo").join("catalog")).unwrap();
+    let (url, seen) = serve_json_pages(vec![
+        r#"{"servers":[{"server":{"name":"io.example/alpha","description":"A"},"_meta":{"io.modelcontextprotocol.registry/official":{"status":"active"}}}],"metadata":{"nextCursor":"io.example/alpha:1.0.0","count":1}}"#.to_owned(),
+        r#"{"servers":[{"server":{"name":"io.example/beta","description":"B"}},{"server":{"name":"io.other/beta","description":"Other B"}},{"server":{"name":"io.example/gone"},"_meta":{"io.modelcontextprotocol.registry/official":{"status":"deleted"}}},{"server":{"name":"io.example/old"},"_meta":{"io.modelcontextprotocol.registry/official":{"status":"deprecated"}}}],"metadata":{"count":3}}"#.to_owned(),
+    ]);
+    fs::write(
+        catalog.path().join("repo").join("catalog").join("registries.json"),
+        format!(
+            r#"{{"version":1,"registries":[{{"id":"mcp-registry","title":"MCP","category":"public_registry","source_type":"mcp_registry_http","url":"{url}","trust_ceiling":"registry_verified","enabled":true,"sync_mode":"scheduled"}}]}}"#
+        ),
+    )
+    .unwrap();
+    let cfg = config_for(catalog.path(), &unpacker);
+    let (status, body) = send(
+        &cfg,
+        "POST",
+        "/sources/mcp-registry/refresh",
+        &auth(ADMIN, "admin"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].contains("limit=100"), "{}", requests[0]);
+    assert!(!requests[0].contains("cursor="), "{}", requests[0]);
+    assert!(
+        requests[1].contains("cursor=io.example%2Falpha%3A1.0.0"),
+        "{}",
+        requests[1]
+    );
+
+    let snap: Value = serde_json::from_str(
+        &fs::read_to_string(catalog.path().join("discovery").join("mcp-registry.json")).unwrap(),
+    )
+    .unwrap();
+    let slugs: Vec<&str> = snap["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        slugs,
+        ["io-example-alpha", "io-example-beta", "io-other-beta"]
+    );
+}
+
 #[tokio::test]
 async fn non_admin_cannot_list_sources() {
     let catalog = tempfile::tempdir().unwrap();
@@ -380,6 +460,12 @@ async fn marketplace_and_docker_and_mcp_registry_sync() {
                 "description": "Linear plugin",
                 "source": "./plugins/linear",
                 "lspServers": {"rust": {}}
+            }, {
+                "name": "document-skills",
+                "description": "Office documents",
+                "source": "./",
+                "strict": false,
+                "skills": ["./skills/xlsx", "./skills/pdf/"]
             }],
             "renames": {"linear": "old-linear"}
         }"#,
@@ -506,6 +592,11 @@ async fn marketplace_and_docker_and_mcp_registry_sync() {
     .unwrap();
     assert_eq!(anthropic["entries"][0]["slug"], "linear");
     assert_eq!(anthropic["entries"][0]["lifecycle"], "discovered");
+    assert_eq!(anthropic["entries"][1]["slug"], "document-skills");
+    assert_eq!(
+        anthropic["entries"][1]["components"]["skills"],
+        json!(["xlsx", "pdf"])
+    );
 
     let docker_snap: Value = serde_json::from_str(
         &fs::read_to_string(catalog.path().join("discovery").join("docker-mcp.json")).unwrap(),
@@ -523,7 +614,7 @@ async fn marketplace_and_docker_and_mcp_registry_sync() {
         .iter()
         .map(|e| e["slug"].as_str().unwrap())
         .collect();
-    assert_eq!(slugs, vec!["weather"]);
+    assert_eq!(slugs, vec!["io-example-weather"]);
     assert!(
         !catalog
             .path()
