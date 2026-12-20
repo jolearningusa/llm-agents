@@ -34,6 +34,8 @@ Submodule path: `llm-agents/` in
   `docs/dsh_specs/dsh-workspaces-specialists.md`.
 - Harness plugin market index (W5 in this repo):
   [`docs/specs/harness-index.md`](docs/specs/harness-index.md).
+- GitHub App connector harness plugin (`catalog/harness-plugins/github-app/`):
+  [`docs/specs/github-app-connector.md`](docs/specs/github-app-connector.md).
 - `pr-watch` / `pr-review` skills:
   [`docs/specs/pr-watch-review.md`](docs/specs/pr-watch-review.md).
 - Shared skills layout: [`shared/skills/README.md`](shared/skills/README.md)
