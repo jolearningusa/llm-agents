@@ -10,6 +10,22 @@ Repo-specific skills stay in the product repo; only common LLM-agent skills live
 | [pr-review](pr-review/SKILL.md) | Review one PR by aspect with parallel sub-agents; post one review with a verdict (ready to merge / needs update) |
 | [pr-watch](pr-watch/SKILL.md) | Find PRs waiting for the owner's review (filters, skip unchanged), run pr-review on each, report a table |
 
+## Plugin bundles
+
+Related skills are also offered as one **plugin** (a skill bundle) through
+[`/.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json). The
+skills stay here; the bundle only lists their paths (`strict: false`), so there
+is one copy of each skill.
+
+| Plugin | Skills |
+|--------|--------|
+| `coding` | spec-writer, pr-review, pr-watch |
+
+Claude Code: `/plugin marketplace add jolearningusa/llm-agents`, then
+`/plugin install coding@llm-agents`. Agent OS lists the bundle from
+`catalog/catalog.json` (`first-party/plugin/coding`). When you add a skill to a
+bundle, update both files; `scripts/check-plugins` (CI) fails if they differ.
+
 ## Skill anatomy (required for every skill)
 
 Copy [`_template/`](_template/) to start a new skill. Every skill folder has:

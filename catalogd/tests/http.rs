@@ -478,16 +478,19 @@ async fn repo_checked_in_catalog_and_registries_parse_cleanly() {
     let (status, _, body) = send(&cfg, "/entries", &auth_headers("", "user")).await;
     assert_eq!(status, StatusCode::OK);
     let data: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(data["total"], 1);
-    assert_eq!(data["entries"][0]["id"], "first-party/skill/spec-writer");
+    assert_eq!(data["total"], 2);
+    let entries = data["entries"].as_array().unwrap();
+    let by_id = |id: &str| entries.iter().find(|e| e["id"] == id).unwrap();
+    let skill = by_id("first-party/skill/spec-writer");
+    assert_eq!(skill["compatibility"]["dsh"]["status"], "native");
+    assert_eq!(skill["compatibility"]["hermes"]["status"], "native");
+    let coding = by_id("first-party/plugin/coding");
+    assert_eq!(coding["kind"], "plugin");
     assert_eq!(
-        data["entries"][0]["compatibility"]["dsh"]["status"],
-        "native"
+        coding["components"]["skills"],
+        serde_json::json!(["spec-writer", "pr-review", "pr-watch"])
     );
-    assert_eq!(
-        data["entries"][0]["compatibility"]["hermes"]["status"],
-        "native"
-    );
+    assert_eq!(coding["compatibility"]["claude_code"]["status"], "native");
 
     let (status, _, body) = send(&cfg, "/registries", &auth_headers("", "user")).await;
     assert_eq!(status, StatusCode::OK);

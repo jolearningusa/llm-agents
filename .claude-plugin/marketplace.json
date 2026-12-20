@@ -1,0 +1,24 @@
+{
+  "name": "llm-agents",
+  "owner": {
+    "name": "jolearningusa"
+  },
+  "metadata": {
+    "description": "First-party agent skill bundles from jolearningusa/llm-agents.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "coding",
+      "description": "Coding workflow skills: write a spec before code (spec-writer), review a PR by aspect with sub-agents (pr-review), and watch a review queue (pr-watch).",
+      "version": "0.1.0",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./shared/skills/spec-writer",
+        "./shared/skills/pr-review",
+        "./shared/skills/pr-watch"
+      ]
+    }
+  ]
+}

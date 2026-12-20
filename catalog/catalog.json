@@ -68,6 +68,77 @@
         "is_promoted_listing": false,
         "deprecated": false
       }
+    },
+    {
+      "id": "first-party/plugin/coding",
+      "slug": "coding",
+      "name": "coding",
+      "title": "Coding",
+      "description": "Coding workflow skills in one plugin: spec-writer (spec before code), pr-review (review a PR by aspect with sub-agents) and pr-watch (review the owner's PR queue).",
+      "kind": "plugin",
+      "source": ".claude-plugin/marketplace.json",
+      "version": "0.1.0",
+      "categories": [
+        "engineering",
+        "code-review"
+      ],
+      "aliases": [
+        "coding"
+      ],
+      "origin": "first_party",
+      "scope": "platform",
+      "lifecycle": "installed",
+      "default_for": "opt-in",
+      "trust_tier": "first_party",
+      "components": {
+        "skills": [
+          "spec-writer",
+          "pr-review",
+          "pr-watch"
+        ],
+        "mcp_servers": [],
+        "hooks": {
+          "format": "none",
+          "count": 0
+        },
+        "subagents": [],
+        "lsp_servers": [],
+        "cordis_bundle": false
+      },
+      "distributions": [
+        {
+          "id": "bundle",
+          "mode": "static_files",
+          "transport": "none",
+          "runtime": {
+            "format": "claude-plugin"
+          },
+          "auth": {
+            "scheme": "none"
+          },
+          "egress": {
+            "offline_capable": true
+          }
+        }
+      ],
+      "sources": [
+        {
+          "registry_id": "llm-agents",
+          "registry_entry_id": "coding",
+          "upstream_kind": "git",
+          "path": ".claude-plugin/marketplace.json"
+        }
+      ],
+      "security_signals": {
+        "has_executable_code": true,
+        "has_hooks": false,
+        "has_skill_scripts": true,
+        "requires_network_egress": true,
+        "sbom_verified": false,
+        "is_duplicate": false,
+        "is_promoted_listing": false,
+        "deprecated": false
+      }
     }
   ]
 }

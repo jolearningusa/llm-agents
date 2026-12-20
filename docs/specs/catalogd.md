@@ -81,6 +81,10 @@ weakening container isolation (AC-8) or explicit admin approval (AC-12):
 1. **Zone 1 — Curated git truth (`repo/`):** Checked out from `llm-agents`
    (`shared/skills/`, `catalog/catalog.json`, `catalog/registries.json`,
    `catalog/plugins/`, `catalog/harness-plugins/`, `catalog/index.json`).
+   First-party bundles made only of `shared/skills/` folders (for example
+   `coding`) are listed by path in the root `.claude-plugin/marketplace.json`
+   (`strict: false`, no copies) and have a `kind: plugin` entry in
+   `catalog/catalog.json`; `scripts/check-plugins` keeps the two in sync.
    PR review is the approval gate; portable to DSH, Hermes, OpenClaw, Claude
    Code, Codex, and Cursor.
 2. **Zone 2 — Scheduled read-only discovery cache (`discovery/`):** Server-local
