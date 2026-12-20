@@ -34,6 +34,8 @@ Submodule path: `llm-agents/` in
   `docs/dsh_specs/dsh-workspaces-specialists.md`.
 - Harness plugin market index (W5 in this repo):
   [`docs/specs/harness-index.md`](docs/specs/harness-index.md).
+- `pr-watch` / `pr-review` skills:
+  [`docs/specs/pr-watch-review.md`](docs/specs/pr-watch-review.md).
 - Shared skills layout: [`shared/skills/README.md`](shared/skills/README.md)
   and `shared/skills/_template/`.
 - Repo layout and decisions: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -92,9 +94,12 @@ cargo deny --locked check        # licenses, RustSec advisories, crate sources
 npm ci --prefix scripts/harness-index
 node --test scripts/harness-index/*.test.mjs
 scripts/gen-harness-index --check
+
+# shared skill scripts (CI: .github/workflows/shared-skills.yml)
+ls -d shared/skills/*/scripts | xargs -I{} python3 -m unittest discover -s {} -p 'test_*.py'
 ```
 
-Docs and skills have no automated checks yet; follow the skill layout rules in
+Skill docs have no automated checks yet; follow the skill layout rules in
 `shared/skills/README.md`.
 
 ## Rust conventions (`catalogd`)

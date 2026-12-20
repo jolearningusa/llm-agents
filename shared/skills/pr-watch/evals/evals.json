@@ -1,0 +1,12 @@
+{
+  "skill_name": "pr-watch",
+  "note": "skill-creator style test prompts. Not run yet; run with skill-creator's eval loop against a sandbox repo.",
+  "evals": [
+    {"id": 1, "prompt": "Check my PR queue on OWNER/NAME and review what needs it.",
+     "expectations": ["Runs pr_state.py plan with default filters", "Skips own PRs, drafts, bots and unchanged PRs", "Runs pr-review on each full/delta/rereview/recheck entry", "Replies with the PR table and skip counts", "Writes one watch log"]},
+    {"id": 2, "prompt": "Only review PRs where I'm a requested reviewer, include my own PRs too.",
+     "expectations": ["Passes --only-requested and --include-own", "States the filters used in the reply"]},
+    {"id": 3, "prompt": "Run pr-watch; nothing changed since the last run an hour ago.",
+     "expectations": ["All entries skip with reason 'no new commits since last review'", "Replies 'No PRs need review' with counts and posts nothing on GitHub"]}
+  ]
+}
