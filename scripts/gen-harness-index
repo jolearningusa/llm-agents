@@ -1,0 +1,489 @@
+#!/usr/bin/env node
+/**
+ * Build catalog/index.json (DSH market index format 1) from harness plugins.
+ * Spec: docs/specs/harness-index.md
+ *
+ *   scripts/gen-harness-index           write catalog/index.json
+ *   scripts/gen-harness-index --check   fail if the committed index is stale or invalid
+ */
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const require = createRequire(
+  pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), "harness-index/package.json")),
+);
+const { parseMarketIndex } = await import(
+  pathToFileURL(require.resolve("@deepseek-ai/dsh-plugin-market-index")).href
+);
+
+const INDEX_URL = "http://catalogd:8075/index.json";
+const DEFAULT_GIT_URL = "https://github.com/jolearningusa/llm-agents";
+const FOLDER_NAME = /^[A-Za-z0-9._@+-]+$/;
+const COMMIT = /^[0-9a-f]{40}$/;
+const LANGUAGE_ID = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/;
+const ICON_FILES = [
+  ["icon.svg", "image/svg+xml"],
+  ["icon.png", "image/png"],
+  ["icon.jpeg", "image/jpeg"],
+  ["icon.jpg", "image/jpeg"],
+  ["icon.webp", "image/webp"],
+];
+const MAX_INLINE_ICON_BYTES = 32 * 1024;
+
+const CATEGORIES = {
+  catalog: { title: { en: "Catalog" } },
+  workspaces: { title: { en: "Workspaces" } },
+  specialists: { title: { en: "Specialists" } },
+  plugins: { title: { en: "Plugins" } },
+  harness: { title: { en: "Harness plugins" } },
+};
+const LABELS = {
+  reviewed: { title: { en: "Reviewed" } },
+  "agent-os": { title: { en: "Agent OS" } },
+  experimental: { title: { en: "Experimental" } },
+};
+
+class GenError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GenError";
+  }
+}
+
+function fail(message) {
+  throw new GenError(message);
+}
+
+function repoRoot() {
+  return process.env.HARNESS_INDEX_ROOT
+    ? path.resolve(process.env.HARNESS_INDEX_ROOT)
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+}
+
+function gitUrl() {
+  return process.env.HARNESS_INDEX_GIT_URL || DEFAULT_GIT_URL;
+}
+
+function git(root, args, opts = {}) {
+  const result = spawnSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    ...opts,
+  });
+  if (result.status !== 0) {
+    const err = (result.stderr || result.stdout || "git failed").trim();
+    fail(`git ${args.join(" ")}: ${err}`);
+  }
+  return (result.stdout || "").trim();
+}
+
+function gitOk(root, args) {
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  return result.status === 0;
+}
+
+function readJson(file, label) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    fail(`${label}: cannot read ${file} (${err.code || err.message})`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    fail(`${label}: invalid JSON`);
+  }
+}
+
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function canonicalJson(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function authorName(author) {
+  if (author == null) return undefined;
+  if (typeof author === "string") {
+    const name = author.replace(/<[^>]*>/g, "").replace(/\([^)]*\)/g, "").trim();
+    return name === "" ? undefined : name;
+  }
+  if (isObject(author) && nonEmptyString(author.name)) return author.name.trim();
+  return undefined;
+}
+
+function localizedFromLocale(pluginDir) {
+  const localeDir = path.join(pluginDir, "locale");
+  if (!fs.existsSync(localeDir)) return { title: undefined, description: undefined };
+  const files = fs.readdirSync(localeDir).filter((name) => name.endsWith(".json"));
+  if (!files.includes("en.json")) fail(`${pluginDir}: locale/ exists but locale/en.json is missing`);
+  const title = {};
+  const description = {};
+  for (const file of files) {
+    const lang = file.slice(0, -".json".length);
+    if (!LANGUAGE_ID.test(lang)) fail(`${pluginDir}: locale file ${file} is not a language id`);
+    const data = readJson(path.join(localeDir, file), `${pluginDir}/locale/${file}`);
+    if (!isObject(data)) fail(`${pluginDir}/locale/${file}: must be an object`);
+    if (data.title != null) {
+      if (!nonEmptyString(data.title)) fail(`${pluginDir}/locale/${file}: title must be a non-empty string`);
+      title[lang] = data.title;
+    }
+    if (data.description != null) {
+      if (!nonEmptyString(data.description)) {
+        fail(`${pluginDir}/locale/${file}: description must be a non-empty string`);
+      }
+      description[lang] = data.description;
+    }
+  }
+  return {
+    title: Object.keys(title).length === 0 ? undefined : title.en && Object.keys(title).length === 1 ? title.en : title,
+    description:
+      Object.keys(description).length === 0
+        ? undefined
+        : description.en && Object.keys(description).length === 1
+          ? description.en
+          : description,
+  };
+}
+
+function iconFromFolder(pluginDir, manifestIcon) {
+  if (nonEmptyString(manifestIcon)) {
+    if (manifestIcon.startsWith("data:") || manifestIcon.startsWith("https:")) return manifestIcon;
+    fail(`${pluginDir}: package.json icon must be a data: or https: URL`);
+  }
+  for (const [file, mime] of ICON_FILES) {
+    const full = path.join(pluginDir, file);
+    if (!fs.existsSync(full)) continue;
+    const buf = fs.readFileSync(full);
+    if (buf.length > MAX_INLINE_ICON_BYTES) {
+      fail(`${pluginDir}/${file}: icon exceeds ${MAX_INLINE_ICON_BYTES} bytes; use an https URL`);
+    }
+    return `data:${mime};base64,${buf.toString("base64")}`;
+  }
+  return undefined;
+}
+
+function labelsFor({ agentOs, experimental, extra }) {
+  const labels = ["reviewed"];
+  if (agentOs) labels.push("agent-os");
+  if (experimental) labels.push("experimental");
+  if (Array.isArray(extra)) {
+    for (const label of extra) {
+      if (!LABELS[label]) fail(`unknown label ${JSON.stringify(label)}`);
+      if (!labels.includes(label)) labels.push(label);
+    }
+  }
+  return labels;
+}
+
+function categoryFor(id, fallback) {
+  const category = id || fallback;
+  if (!CATEGORIES[category]) fail(`unknown category ${JSON.stringify(category)}`);
+  return category;
+}
+
+function requireBundle(manifest, label) {
+  if (!isObject(manifest.dsh) || !isObject(manifest.dsh.bundle)) {
+    fail(`${label}: package.json must declare dsh.bundle`);
+  }
+}
+
+function requireEngines(manifest, label) {
+  const range = manifest.engines && manifest.engines.dsh;
+  if (!nonEmptyString(range)) fail(`${label}: package.json must declare engines.dsh`);
+  return range;
+}
+
+function ensureCommit(root, sha) {
+  if (!COMMIT.test(sha)) fail(`commit ${sha} is not a lowercase 40-hex SHA`);
+  if (gitOk(root, ["cat-file", "-e", `${sha}^{commit}`])) return;
+  const fetched = spawnSync("git", ["fetch", "--depth", "1", "origin", sha], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  if (fetched.status !== 0 || !gitOk(root, ["cat-file", "-e", `${sha}^{commit}`])) {
+    fail(`commit ${sha} is not in this clone`);
+  }
+}
+
+function folderCommit(root, rel) {
+  const sha = git(root, ["log", "-1", "--format=%H", "--", rel]);
+  if (!COMMIT.test(sha)) fail(`${rel}: no commit found; commit the plugin folder first`);
+  return sha;
+}
+
+function assertFolderMatchesCommit(root, rel, sha) {
+  ensureCommit(root, sha);
+  const dirty = git(root, ["status", "--porcelain", "--", rel]);
+  if (dirty !== "") fail(`${rel}: working tree is dirty; commit plugin files before generating the index`);
+  if (!gitOk(root, ["diff", "--quiet", sha, "--", rel])) {
+    fail(`${rel}: working tree does not match pinned commit ${sha}`);
+  }
+}
+
+function committerTime(root, sha) {
+  const raw = git(root, ["log", "-1", "--format=%ct", sha]);
+  const ts = Number(raw);
+  if (!Number.isInteger(ts) || ts < 0) fail(`commit ${sha}: missing committer time`);
+  return ts;
+}
+
+function listFolderPlugins(root) {
+  const dir = path.join(root, "catalog", "harness-plugins");
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("_"))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function folderPlugin(root, name, pin) {
+  if (!FOLDER_NAME.test(name)) fail(`catalog/harness-plugins/${name}: folder name is not a safe path segment`);
+  const rel = `catalog/harness-plugins/${name}`;
+  const pluginDir = path.join(root, rel);
+  const manifestPath = path.join(pluginDir, "package.json");
+  if (!fs.existsSync(manifestPath)) fail(`${rel}: missing package.json`);
+  const manifest = readJson(manifestPath, rel);
+  if (!isObject(manifest)) fail(`${rel}: package.json must be an object`);
+  if (!nonEmptyString(manifest.name)) fail(`${rel}: package.json name is required`);
+  if (!nonEmptyString(manifest.version)) fail(`${rel}: package.json version is required`);
+  requireBundle(manifest, rel);
+  const engines = requireEngines(manifest, rel);
+  const locale = localizedFromLocale(pluginDir);
+  const title = locale.title ?? (nonEmptyString(manifest.title) ? manifest.title : undefined);
+  const description =
+    locale.description ?? (nonEmptyString(manifest.description) ? manifest.description : undefined);
+  const icon = iconFromFolder(pluginDir, manifest.icon);
+  const author = authorName(manifest.author);
+  const homepage = nonEmptyString(manifest.homepage) ? manifest.homepage : undefined;
+  const experimental = isObject(manifest.dsh) && manifest.dsh.experimental === true;
+  const category = categoryFor(
+    isObject(manifest.dsh) && nonEmptyString(manifest.dsh.category) ? manifest.dsh.category : undefined,
+    name === "dsh-catalog" ? "catalog" : "harness",
+  );
+  const keywords = Array.isArray(manifest.keywords)
+    ? manifest.keywords.filter((item) => typeof item === "string")
+    : [];
+  const commit = pin || folderCommit(root, rel);
+  assertFolderMatchesCommit(root, rel, commit);
+  const plugin = {
+    name: manifest.name,
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    ...(icon === undefined ? {} : { icon }),
+    ...(author === undefined ? {} : { author }),
+    ...(homepage === undefined ? {} : { homepage }),
+    repository: { url: gitUrl(), directory: rel },
+    metadata: {
+      category,
+      labels: labelsFor({ agentOs: true, experimental }),
+      ...(keywords.length === 0 ? {} : { keywords }),
+    },
+    "dist-tags": { latest: manifest.version },
+    versions: [
+      {
+        version: manifest.version,
+        publishTimestamp: committerTime(root, commit),
+        source: {
+          type: "git",
+          url: gitUrl(),
+          commit,
+          path: rel,
+        },
+        engines: { dsh: engines },
+      },
+    ],
+  };
+  return plugin;
+}
+
+function listedPlugins(root) {
+  const file = path.join(root, "catalog", "harness-plugins.json");
+  if (!fs.existsSync(file)) fail("catalog/harness-plugins.json is missing");
+  const data = readJson(file, "catalog/harness-plugins.json");
+  if (!isObject(data) || !Array.isArray(data.plugins)) {
+    fail("catalog/harness-plugins.json: must be { \"plugins\": [ ... ] }");
+  }
+  return data.plugins.map((entry, i) => listedPlugin(entry, i));
+}
+
+function listedPlugin(entry, i) {
+  const at = `catalog/harness-plugins.json plugins[${i}]`;
+  if (!isObject(entry)) fail(`${at}: must be an object`);
+  if (!nonEmptyString(entry.name)) fail(`${at}: name is required`);
+  if (!nonEmptyString(entry.version)) fail(`${at}: version is required`);
+  if (!isObject(entry.source)) fail(`${at}: source is required`);
+  if (!isObject(entry.engines) || !nonEmptyString(entry.engines.dsh)) {
+    fail(`${at}: engines.dsh is required`);
+  }
+  if (!Number.isInteger(entry.publishTimestamp) || entry.publishTimestamp < 0) {
+    fail(`${at}: publishTimestamp must be a non-negative integer`);
+  }
+  let source;
+  if (entry.source.type === "npm") {
+    source = { type: "npm" };
+    if (entry.source.registry != null) {
+      if (!nonEmptyString(entry.source.registry)) fail(`${at}: source.registry must be a URL`);
+      source.registry = entry.source.registry;
+    }
+  } else if (entry.source.type === "git") {
+    if (!nonEmptyString(entry.source.url) || !nonEmptyString(entry.source.commit)) {
+      fail(`${at}: git source needs url and commit`);
+    }
+    source = { type: "git", url: entry.source.url, commit: entry.source.commit };
+    if (entry.source.path != null) {
+      if (!nonEmptyString(entry.source.path)) fail(`${at}: source.path must be a string`);
+      source.path = entry.source.path;
+    }
+  } else {
+    fail(`${at}: source.type must be npm or git`);
+  }
+  const plugin = {
+    name: entry.name,
+    ...(entry.title == null ? {} : { title: entry.title }),
+    ...(entry.description == null ? {} : { description: entry.description }),
+    ...(entry.icon == null ? {} : { icon: entry.icon }),
+    ...(entry.author == null ? {} : { author: entry.author }),
+    ...(entry.homepage == null ? {} : { homepage: entry.homepage }),
+    ...(entry.repository == null ? {} : { repository: entry.repository }),
+    metadata: {
+      category: categoryFor(entry.category, "harness"),
+      labels: labelsFor({
+        agentOs: entry.agentOs === true,
+        experimental: entry.experimental === true,
+        extra: entry.labels,
+      }),
+      ...(Array.isArray(entry.keywords) ? { keywords: entry.keywords } : {}),
+    },
+    "dist-tags": { latest: entry.version },
+    versions: [
+      {
+        version: entry.version,
+        publishTimestamp: entry.publishTimestamp,
+        source,
+        engines: { dsh: entry.engines.dsh },
+      },
+    ],
+  };
+  return plugin;
+}
+
+function committedPins(root) {
+  const file = path.join(root, "catalog", "index.json");
+  if (!fs.existsSync(file)) return new Map();
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return new Map();
+  }
+  const pins = new Map();
+  if (!isObject(data) || !Array.isArray(data.plugins)) return pins;
+  for (const plugin of data.plugins) {
+    if (!isObject(plugin) || !Array.isArray(plugin.versions) || plugin.versions.length === 0) continue;
+    const source = plugin.versions[0] && plugin.versions[0].source;
+    if (isObject(source) && source.type === "git" && typeof source.path === "string" && typeof source.commit === "string") {
+      pins.set(source.path, source.commit);
+    }
+  }
+  return pins;
+}
+
+function buildIndex(root, { useCommittedPins }) {
+  const pins = useCommittedPins ? committedPins(root) : new Map();
+  const plugins = [];
+  const names = new Set();
+  for (const name of listFolderPlugins(root)) {
+    const rel = `catalog/harness-plugins/${name}`;
+    const pin = useCommittedPins ? pins.get(rel) : undefined;
+    if (useCommittedPins && !pin) fail(`${rel}: catalog/index.json has no git pin for this folder`);
+    const plugin = folderPlugin(root, name, pin);
+    if (names.has(plugin.name)) fail(`duplicate plugin name ${plugin.name}`);
+    names.add(plugin.name);
+    plugins.push(plugin);
+  }
+  for (const plugin of listedPlugins(root)) {
+    if (names.has(plugin.name)) fail(`duplicate plugin name ${plugin.name}`);
+    names.add(plugin.name);
+    plugins.push(plugin);
+  }
+  plugins.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return {
+    format: 1,
+    title: { en: "Agent OS" },
+    description: { en: "Reviewed harness plugins for Agent OS." },
+    metadata: {
+      categories: CATEGORIES,
+      labels: LABELS,
+    },
+    plugins,
+  };
+}
+
+function validateIndex(index) {
+  try {
+    parseMarketIndex(index, INDEX_URL);
+  } catch (err) {
+    fail(`parseMarketIndex: ${err.message}`);
+  }
+}
+
+function writeIndex(root) {
+  const index = buildIndex(root, { useCommittedPins: false });
+  validateIndex(index);
+  const file = path.join(root, "catalog", "index.json");
+  fs.writeFileSync(file, canonicalJson(index));
+  process.stdout.write(`wrote ${path.relative(root, file)} (${index.plugins.length} plugins)\n`);
+}
+
+function checkIndex(root) {
+  const file = path.join(root, "catalog", "index.json");
+  if (!fs.existsSync(file)) fail("catalog/index.json is stale (file missing)");
+  const committedText = fs.readFileSync(file, "utf8");
+  let committed;
+  try {
+    committed = JSON.parse(committedText);
+  } catch {
+    fail("catalog/index.json: invalid JSON");
+  }
+  validateIndex(committed);
+  const rebuilt = buildIndex(root, { useCommittedPins: true });
+  validateIndex(rebuilt);
+  const expected = canonicalJson(rebuilt);
+  if (committedText !== expected) fail("catalog/index.json is stale");
+  process.stdout.write(`catalog/index.json is current (${rebuilt.plugins.length} plugins)\n`);
+}
+
+function main(argv) {
+  const root = repoRoot();
+  const check = argv.includes("--check");
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write("usage: scripts/gen-harness-index [--check]\n");
+    return;
+  }
+  if (check) checkIndex(root);
+  else writeIndex(root);
+}
+
+const isDirect = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirect) {
+  try {
+    main(process.argv.slice(2));
+  } catch (err) {
+    const message = err instanceof GenError ? err.message : err.stack || String(err);
+    process.stderr.write(`${message}\n`);
+    process.exit(1);
+  }
+}
+
+export { buildIndex, canonicalJson, checkIndex, writeIndex };

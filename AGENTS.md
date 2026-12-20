@@ -32,6 +32,8 @@ Submodule path: `llm-agents/` in
   platform uses the catalog (workspaces, specialists, mounts, the
   `/__gate/catalog` page): agent-os
   `docs/dsh_specs/dsh-workspaces-specialists.md`.
+- Harness plugin market index (W5 in this repo):
+  [`docs/specs/harness-index.md`](docs/specs/harness-index.md).
 - Shared skills layout: [`shared/skills/README.md`](shared/skills/README.md)
   and `shared/skills/_template/`.
 - Repo layout and decisions: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -85,6 +87,11 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo deny --locked check        # licenses, RustSec advisories, crate sources
+
+# harness plugin index (CI: .github/workflows/harness-index.yml)
+npm ci --prefix scripts/harness-index
+node --test scripts/harness-index/*.test.mjs
+scripts/gen-harness-index --check
 ```
 
 Docs and skills have no automated checks yet; follow the skill layout rules in

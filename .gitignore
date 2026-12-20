@@ -5,3 +5,4 @@
 *.log
 .idea/
 .vscode/
+scripts/harness-index/node_modules/

@@ -1,8 +1,8 @@
 # catalogd: the Agent OS catalog service
 
-Status: Draft · slices C0 + C1a + C1b + C2 implemented (`catalogd/`, `catalog/`),
-plus a read-only browse page at `GET /browse` · C3 specified below,
-implementation in this change · Owner: Claude (agent-os
+Status: Draft · slices C0 + C1a + C1b + C2 + C3 implemented (`catalogd/`, `catalog/`),
+plus a read-only browse page at `GET /browse` · W5 harness index generation is
+specified in [`harness-index.md`](harness-index.md) · Owner: Claude (agent-os
 thread "Move Catalogd to llm-agents in Rust") · Date: 2026-12-18.
 
 Platform spec (how Agent OS uses the catalog: layers, workspaces,
@@ -41,7 +41,7 @@ part of W2 and W5.
 | Topic | Decision |
 |---|---|
 | Source | `catalogd/`: Cargo crate (`Cargo.toml`, `Cargo.lock` committed, `rust-toolchain.toml` pinning Rust 1.97.0), unit tests in `src/`, HTTP tests in `tests/`, `Dockerfile`, `deny.toml` |
-| CI | `.github/workflows/catalogd.yml`, on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses, RustSec advisories, crate sources), `docker build`, and a smoke test of the image (`/healthz` up, missing index answers 404). agent-os CI does not build or test `catalogd` |
+| CI | `.github/workflows/catalogd.yml`, on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses, RustSec advisories, crate sources), `docker build`, and a smoke test of the image (`/healthz` up, missing index answers 404). Harness index CI is `.github/workflows/harness-index.yml` (see [`harness-index.md`](harness-index.md)). agent-os CI does not build or test `catalogd` |
 | Crates | Few and common: `tokio` and `axum` (HTTP), `serde` (with `derive`) + `serde_json` (API, `catalog.json`, `registries.json`, discovery snapshots), `tracing` + `tracing-subscriber` (content-free logs). C2 adds `yaml-rust2` (YAML 1.2 parse, no tag evaluation) for Docker MCP `server.yaml`, and `reqwest` with `rustls` for HTTP registries so the runtime image stays a single binary. C3 adds `sha2` for revision content hashes. Git work shells out to the `git` CLI, as agent-os's `fetch-catalog.sh` does, instead of linking libgit2. New crates need a reason in the PR and must pass `cargo deny`. C2 also allows the extra licenses those crates pull in (`ISC`, `Zlib`, `MIT-0`, `CDLA-Permissive-2.0`). The browse page adds no crate |
 | The browse page | Static files under `catalogd/browse/` (`index.html`, `app.css`, `src/app.ts`). The TypeScript compiler (`typescript` on npm, dev-only, pinned in `catalogd/browse/package-lock.json`) writes `catalogd/browse/dist/app.js`. That built script, the HTML and the CSS are compiled into the binary with `include_str!` and served from `catalogd`. No Node process at runtime. The product page `/__gate/catalog` stays in agent-os's gate |
 | Image | Two stages: `rust:1.97.0-slim-trixie` builds, `debian:trixie-slim` runs as a non-root user (uid 10075) with `git`, `python3` and CA certificates. Listens on `8075`. The build stage copies `browse/index.html`, `browse/app.css` and `browse/dist/app.js` next to the crate so they can be embedded. The runtime image still contains only the binary |
@@ -784,7 +784,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | C1a (done) | `CATALOGD_TOKEN` bearer auth, gate identity headers, `CatalogEntry` v2 unified schema + v1 compatibility, `catalog/registries.json` + `catalog/catalog.json`, Zone 1 + Zone 2 loader/deduplicator, `GET /entries` (with unified filters & team scoping), `GET /entries/{*id}`, `GET /registries` | Foundation for AC-2, unified catalog view |
 | C1b (done) | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
 | C2 (done) | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
-| C3 (this change) | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
+| C3 (done) | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
+| W5 index (this change) | `catalog/index.json` generated from harness plugins; see [`harness-index.md`](harness-index.md). `GET /index.json` already serves that file (C0) | AC-16 (index half) |
 | C4 | agent-os wiring (compose service, deploy submodule init), only if needed | — |
 
 Each slice is one PR here (spec change first when behavior changes), then an
