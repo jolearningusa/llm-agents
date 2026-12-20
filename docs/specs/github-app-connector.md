@@ -121,7 +121,11 @@ agent-os CW3).
    authorization tokens**. Copy the **Client ID**.
 5. Create the App, note the **App ID**, then **Generate a private key**
    (`.pem`). Keep it out of every repository.
-6. **Install App** on the org and pick the repositories agents may use (or
+6. Make **one App per platform** (for example live, staging, a laptop DSH):
+   each has its own key, permissions, installed repositories and bot name, so
+   one can be revoked without touching the others. An App can hold several
+   private keys, but they share everything else; use that only to rotate.
+7. **Install App** on the org and pick the repositories agents may use (or
    all). An App installed by someone else (for example the Claude GitHub App)
    cannot be used: we need our own App's private key.
 
@@ -381,9 +385,9 @@ removes them.
 
 1. Package name: `@jolearningusa/dsh-github-app` (proposed) or a neutral
    scope for the community version?
-2. Default mode for Agent OS: bot (`broker` with installation tokens, works
-   now) or the person (`user` mode, PRs under their own name)? Proposal: bot
-   first, user mode in GA4.
+2. ~~Default mode for Agent OS~~ Decided 2026-12-20: bot (`broker` with
+   installation tokens). `user` mode (GA4) stays in the plugin for other DSH
+   users but is not needed by Agent OS.
 3. Offer it upstream to DeepSeek once GA2 works, or keep it in our index only?
 4. Do GA6 (GitHub MCP tools from the same connection), or leave GitHub MCP as
    a custom server people add themselves?
