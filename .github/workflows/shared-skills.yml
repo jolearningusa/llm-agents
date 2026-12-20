@@ -4,11 +4,19 @@ on:
   pull_request:
     paths:
       - "shared/skills/*/scripts/**"
+      - "shared/skills/*/SKILL.md"
+      - ".claude-plugin/**"
+      - "catalog/catalog.json"
+      - "scripts/check-plugins"
       - ".github/workflows/shared-skills.yml"
   push:
     branches: [main]
     paths:
       - "shared/skills/*/scripts/**"
+      - "shared/skills/*/SKILL.md"
+      - ".claude-plugin/**"
+      - "catalog/catalog.json"
+      - "scripts/check-plugins"
       - ".github/workflows/shared-skills.yml"
 
 permissions:
@@ -26,3 +34,5 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Skill script tests (stdlib unittest)
         run: ls -d shared/skills/*/scripts | xargs -I{} python3 -m unittest discover -s {} -p 'test_*.py'
+      - name: Plugin bundles match their skills
+        run: scripts/check-plugins

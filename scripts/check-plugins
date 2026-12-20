@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Check that first-party plugin bundles match the skills they list.
+
+- Every skill path in .claude-plugin/marketplace.json exists, stays inside the
+  repo, is not a symlink, and has a SKILL.md whose front-matter name matches
+  the folder name.
+- Every kind=plugin entry in catalog/catalog.json lists the same skills as the
+  marketplace plugin with the same slug.
+Exit 1 with one line per problem.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def problems(root=ROOT):
+    out = []
+    market = json.loads((root / '.claude-plugin' / 'marketplace.json').read_text())
+    bundles = {}
+    for plugin in market.get('plugins', []):
+        name = plugin.get('name', '?')
+        if plugin.get('source') != './' or plugin.get('strict') is not False:
+            out.append(f'{name}: first-party bundles use source "./" and strict false')
+        slugs = []
+        for rel in plugin.get('skills', []):
+            path = (root / rel).resolve()
+            if not rel.startswith('./shared/skills/') or root.resolve() not in path.parents:
+                out.append(f'{name}: {rel} is not under ./shared/skills/')
+                continue
+            if (root / rel).is_symlink() or not (path / 'SKILL.md').is_file():
+                out.append(f'{name}: {rel} has no SKILL.md (or is a symlink)')
+                continue
+            match = re.search(r'^name:\s*(\S+)\s*$', (path / 'SKILL.md').read_text(), re.M)
+            if not match or match[1] != path.name:
+                out.append(f'{name}: {rel}/SKILL.md name does not match its folder')
+            slugs.append(path.name)
+        bundles[name] = slugs
+    catalog = json.loads((root / 'catalog' / 'catalog.json').read_text())
+    for entry in catalog.get('entries', []):
+        if entry.get('kind') != 'plugin' or entry.get('origin') != 'first_party':
+            continue
+        slug = entry.get('slug')
+        listed = entry.get('components', {}).get('skills', [])
+        if slug not in bundles:
+            out.append(f'catalog.json plugin {slug} is not in marketplace.json')
+        elif listed != bundles[slug]:
+            out.append(f'catalog.json plugin {slug} skills {listed} != marketplace {bundles[slug]}')
+    return out
+
+
+if __name__ == '__main__':
+    found = problems()
+    for line in found:
+        print(line, file=sys.stderr)
+    print(f'check-plugins: {len(found)} problem(s)')
+    sys.exit(1 if found else 0)

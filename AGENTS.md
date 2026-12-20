@@ -50,6 +50,7 @@ behavior, API, security or persistent-data changes to `catalogd`, update
 llm-agents/
 ├── AGENTS.md / CLAUDE.md   # this file / pointer to it
 ├── shared/skills/          # repo-agnostic skills (knowledge, logs, learnings)
+├── .claude-plugin/         # marketplace.json: first-party plugin bundles of shared skills (e.g. coding)
 ├── catalog/                # Agent OS catalog: plugins, harness plugins, MCP, specialists (as it grows)
 ├── catalogd/               # catalogd service: Rust crate, tests, Dockerfile
 ├── scripts/                # small utilities
@@ -97,6 +98,7 @@ scripts/gen-harness-index --check
 
 # shared skill scripts (CI: .github/workflows/shared-skills.yml)
 ls -d shared/skills/*/scripts | xargs -I{} python3 -m unittest discover -s {} -p 'test_*.py'
+scripts/check-plugins            # plugin bundles in .claude-plugin/ match shared/skills and catalog.json
 ```
 
 Skill docs have no automated checks yet; follow the skill layout rules in
