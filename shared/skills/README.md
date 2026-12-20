@@ -7,6 +7,8 @@ Repo-specific skills stay in the product repo; only common LLM-agent skills live
 | Skill | Use it for |
 |-------|-----------|
 | [spec-writer](spec-writer/SKILL.md) | Write a design spec (and engineering doc) before code; PR summary with CLI/web evidence |
+| [pr-review](pr-review/SKILL.md) | Review one PR by aspect with parallel sub-agents; post one review with a verdict (ready to merge / needs update) |
+| [pr-watch](pr-watch/SKILL.md) | Find PRs waiting for the owner's review (filters, skip unchanged), run pr-review on each, report a table |
 
 ## Skill anatomy (required for every skill)
 
@@ -19,6 +21,9 @@ Copy [`_template/`](_template/) to start a new skill. Every skill folder has:
 ├── learnings.md   # rules learned from past sessions, with sources and stats
 └── logs/          # one session log per run (logs/TEMPLATE.md is the format)
 ```
+
+A skill may add more files, such as `aspects.md` or `scripts/` (stdlib only,
+with tests next to them, run by `.github/workflows/shared-skills.yml`).
 
 Every `SKILL.md` has these steps, in this order:
 

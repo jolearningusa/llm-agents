@@ -1,7 +1,7 @@
 # spec-writer learnings
 
 Last self-learning pass: none · Logs reviewed through: none
-Unreviewed logs: 2
+Unreviewed logs: 4
 
 ## Stats
 
