@@ -13,6 +13,7 @@ Custom utilities used with agentic workflows (OpenClaw, Hermes, local `~/bin`, e
 | Script | Source | Notes |
 |--------|--------|--------|
 | `pdf-replace` | OpenClaw VM `~/bin/pdf-replace` | Copy when ready |
+| `gen-harness-index` | this repo (W5) | Writes `catalog/index.json`. Spec: `docs/specs/harness-index.md` |
 
 ## Usage
 

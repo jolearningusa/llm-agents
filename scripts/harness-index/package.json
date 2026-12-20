@@ -1,0 +1,12 @@
+{
+  "name": "llm-agents-harness-index",
+  "private": true,
+  "type": "module",
+  "description": "Pinned DSH market-index validator for scripts/gen-harness-index",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-plugin-market-index": "0.3.0-rc.4"
+  }
+}

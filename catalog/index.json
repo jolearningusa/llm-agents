@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Agent OS"
+  },
+  "description": {
+    "en": "Reviewed harness plugins for Agent OS."
+  },
+  "metadata": {
+    "categories": {
+      "catalog": {
+        "title": {
+          "en": "Catalog"
+        }
+      },
+      "workspaces": {
+        "title": {
+          "en": "Workspaces"
+        }
+      },
+      "specialists": {
+        "title": {
+          "en": "Specialists"
+        }
+      },
+      "plugins": {
+        "title": {
+          "en": "Plugins"
+        }
+      },
+      "harness": {
+        "title": {
+          "en": "Harness plugins"
+        }
+      }
+    },
+    "labels": {
+      "reviewed": {
+        "title": {
+          "en": "Reviewed"
+        }
+      },
+      "agent-os": {
+        "title": {
+          "en": "Agent OS"
+        }
+      },
+      "experimental": {
+        "title": {
+          "en": "Experimental"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "@jolearningusa/dsh-catalog",
+      "description": "DSH harness plugin for browsing, inspecting, and interacting with Agent OS catalogd",
+      "repository": {
+        "url": "https://github.com/jolearningusa/llm-agents",
+        "directory": "catalog/harness-plugins/dsh-catalog"
+      },
+      "metadata": {
+        "category": "catalog",
+        "labels": [
+          "reviewed",
+          "agent-os"
+        ]
+      },
+      "dist-tags": {
+        "latest": "0.1.0"
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797723607,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/jolearningusa/llm-agents",
+            "commit": "d94a1059ea5b6b36a11af16075e73a7707c22380",
+            "path": "catalog/harness-plugins/dsh-catalog"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+name: harness-index
+
+on:
+  pull_request:
+    paths:
+      - "catalog/harness-plugins/**"
+      - "catalog/harness-plugins.json"
+      - "catalog/index.json"
+      - "scripts/gen-harness-index"
+      - "scripts/harness-index/**"
+      - ".github/workflows/harness-index.yml"
+  push:
+    branches: [main]
+    paths:
+      - "catalog/harness-plugins/**"
+      - "catalog/harness-plugins.json"
+      - "catalog/index.json"
+      - "scripts/gen-harness-index"
+      - "scripts/harness-index/**"
+      - ".github/workflows/harness-index.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-index-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: scripts/harness-index/package-lock.json
+      - name: Install validator
+        run: npm ci --prefix scripts/harness-index
+      - name: Generator tests
+        run: node --test scripts/harness-index/*.test.mjs
+      - name: Index is current and valid
+        run: scripts/gen-harness-index --check

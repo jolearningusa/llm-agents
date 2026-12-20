@@ -35,9 +35,11 @@ Central store for **agentics** assets used across OpenClaw, Hermes, Cursor, and 
 | 2026-05 | Dedicated repo under mothership | Version agent config independently from apps and infra |
 | 2026-12-17 | This repo is the Agent OS catalog (`catalog/` beside `shared/skills/`) | One reviewed place for skills, plugins and harness plugins |
 | 2026-12-18 | `catalogd` lives here, in Rust, with its own CI; agent-os runs it from its submodule | Keep the service next to the catalog it serves |
+| 2026-12-19 | Harness plugins are listed in generated `catalog/index.json` (W5) | DSH Discover reads one format-1 market index; CI keeps it in sync |
 
 ## Operations
 
 - Sync: submodule clone or bind-mount into agent host workspace
-- CI: `.github/workflows/catalogd.yml` (format, lint, tests, cargo-deny, image build)
+- CI: `.github/workflows/catalogd.yml` (format, lint, tests, cargo-deny, image build);
+  `.github/workflows/harness-index.yml` (generator, `parseMarketIndex`, stale index)
 - No deploy pipeline here; agent-os builds and runs `catalogd` from its submodule
