@@ -38,10 +38,52 @@ Checked against our pinned DSH (`dsh-v0.3.0-rc.4`, commit `22a53e1`).
 | `ctx.systemPrompt` | Runtime context for the model | Yes: tells the model it is connected and how |
 | `ctx.shellEnv` (`dsh-shell-env`) | Extra `DSH_*` variables in every model shell call (only `DSH_*` names) | Yes: socket path |
 | `dsh-experimental-forge-github` | Pull request panel and polling through the `gh` CLI. It **removes every variable whose name contains `TOKEN`, `KEY`, `SECRET` or `PASSWORD`** from `gh`'s environment and relies on `gh`'s own credential store. Its `ghCommand` option replaces the `gh` it runs | Yes: `ghCommand` points to our wrapper, which fetches a token itself |
-| `ctx.mcpManager` with OAuth | Hosted MCP servers (how Linear and Notion connect) | No. GitHub's MCP server gives API tools but not `git push`, and its OAuth app is GitHub's own |
+| `ctx.mcpManager` with OAuth | Hosted MCP servers (how Linear and Notion connect) | Optional, later (GA6): GitHub's own MCP server for API tools, fed by this plugin's tokens. See [Connectors tab, MCP and this plugin](#connectors-tab-mcp-and-this-plugin) |
+| `dsh-client-ui-connectors` (Plugins → **Connectors** tab, experimental) | "Official connectors" list + **Add MCP server** / **Import MCP servers** for custom MCP rows | Not by itself: its official list is a fixed list of DSH package names in `src/client/connectors.ts` |
 
 So DSH has the framework for connectors but nothing that turns a GitHub App
 into credentials for `git` and `gh`. This plugin is that missing piece.
+
+### Connectors tab, MCP and this plugin
+
+In DSH a **connector is a plugin bundle**, not an MCP server. Some
+connectors register a hosted MCP server (Linear, Notion, Tencent Docs); others
+install a vendor CLI and keep its account (Feishu, WeCom, DingTalk). The
+Connectors tab shows both kinds as "Official connectors" (a fixed list in
+DSH's code), and under them **custom MCP servers**: plain MCP rows that a
+person adds with **Add MCP server** (URL plus no auth, a bearer token or
+OAuth) or imports from Codex or Claude Code.
+
+So there are two ways GitHub could enter DSH, and they do different jobs:
+
+| | GitHub's MCP server via **Add MCP server** | This plugin (`gh` + `git` + GitHub App) |
+|---|---|---|
+| What the model gets | ~100 API tools: issues, PRs, reviews, Actions, code search, file read/write through the API | The real `git` and `gh` in its shell, plus DSH's PR panel |
+| Clone, branch, build, test, push the workspace | **No.** MCP has no Git transport; file writes go one file per API call and skip the local build | **Yes**, the normal coding loop |
+| DSH PR panel (forge-github) | No, it only talks to `gh` | Yes, via `ghCommand` |
+| Auth | One bearer for every repo: a personal token (what we want to avoid) or OAuth with an OAuth/GitHub App that the *MCP host* registers; DSH's MCP OAuth needs a client ID it doesn't have for GitHub | Our own GitHub App: 1 h tokens narrowed to one repo, or the person through device flow |
+| Context cost | Every enabled tool's schema in every request | One short runtime-context section |
+
+A coding job needs the right-hand column, so this plugin is the base. GitHub's
+MCP server is still useful on top (searching issues, reading Actions logs,
+reviewing across repos), and the two fit like this:
+
+- **Now:** a person may add GitHub's MCP server as a custom server with their
+  own token. It works side by side; nothing in this plugin depends on it.
+- **GA6 (optional):** the plugin registers GitHub's MCP server itself through
+  `ctx.mcpManager` (as Linear does), with `toolsets` limited (for example
+  `issues,pull_requests,actions`), and answers its `Authorization` header from
+  the same connection: the person's token in `user` mode, or an owner-wide
+  installation token in `app`/`broker` mode, refreshed before expiry. One
+  connection then powers both `git`/`gh` and the MCP tools, and the person
+  never pastes a token. Before GA6 we must confirm that the remote server
+  accepts GitHub App tokens (`ghs_`, `ghu_`) as bearers, or run the
+  open-source `github-mcp-server` locally with the token in its environment.
+- **Showing on the Connectors tab:** because "Official connectors" is a fixed
+  list, this plugin shows on **Installed** with its own page (account,
+  Connect, Set up Git). To list it under Connectors we either add one row to
+  that list in our DSH patch set (agent-os `docker/dsh/patches/`), or get it
+  accepted upstream (GA5), where it would join the list for everyone.
 
 ## Scope and non-goals
 
@@ -317,6 +359,7 @@ grep -r "ghs_" "$DSH_HOME" . || echo clean
 | GA2 | Plugins page account, **Set up Git**, `ghCommand` override for forge-github |
 | GA3 | `broker` mode (AC-7); agent-os `userd` broker (agent-os CW4) |
 | GA4 | `user` mode with device flow and refresh (AC-6) |
+| GA6 | Optional: register GitHub's MCP server through `ctx.mcpManager`, authorized by the same connection (see Connectors tab, MCP and this plugin) |
 | GA5 | Publish: entry in `catalog/index.json` (AC-8), npm `@jolearningusa/dsh-github-app`, README in English and Chinese; offer it upstream to DSH's `connector/` group |
 
 Rollback: remove the row (or switch the bundle off). The credential helper
@@ -342,3 +385,5 @@ removes them.
    now) or the person (`user` mode, PRs under their own name)? Proposal: bot
    first, user mode in GA4.
 3. Offer it upstream to DeepSeek once GA2 works, or keep it in our index only?
+4. Do GA6 (GitHub MCP tools from the same connection), or leave GitHub MCP as
+   a custom server people add themselves?
