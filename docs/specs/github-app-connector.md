@@ -22,8 +22,15 @@ pull requests) and DSH's own pull request panel works, with:
 - the connection shown on DSH's Plugins page like DSH's other connectors.
 
 It is written as a general DSH plugin, not an Agent OS one, so it can be
-published for anyone who runs DSH. Agent OS uses it in its `broker` mode (see
-[Token sources](#token-sources)).
+published for anyone who runs DSH. Agent OS uses it in its `user` mode (see
+[Token sources](#token-sources)): a person connects their own GitHub account
+on the DSH Plugins page. `app` and `broker` stay available modes.
+
+**Decision (user, 2026-12-20, later the same day):** Agent OS's user-facing
+GitHub path is personal connect (GA4 `user` mode, device flow). An earlier
+same-day decision that Agent OS would use `broker` and open PRs as
+`<app>[bot]` is superseded. People still must not paste long-lived tokens
+into files.
 
 ## What DSH already has, and what is missing
 
@@ -117,31 +124,40 @@ agent-os CW3).
    write** and **Workflows: Read and write** (only if agents may edit
    `.github/workflows`).
 3. "Where can this App be installed": only this account.
-4. For `user` mode also tick **Enable Device Flow** and **Expire user
-   authorization tokens**. Copy the **Client ID**.
-5. Create the App, note the **App ID**, then **Generate a private key**
-   (`.pem`). Keep it out of every repository.
+4. For `user` mode (Agent OS's user-facing path) also tick **Enable Device
+   Flow** and **Expire user authorization tokens**. Copy the **Client ID**.
+   The person never pastes that client ID or any token into DSH.
+5. Create the App, note the **App ID**. For `app` mode, **Generate a private
+   key** (`.pem`) and keep it out of every repository. Agent OS `user` mode
+   uses the Client ID and device flow; the private key does not enter a
+   person's DSH.
 6. Make **one App per platform** (for example live, staging, a laptop DSH):
    each has its own key, permissions, installed repositories and bot name, so
    one can be revoked without touching the others. An App can hold several
    private keys, but they share everything else; use that only to rotate.
 7. **Install App** on the org and pick the repositories agents may use (or
    all). An App installed by someone else (for example the Claude GitHub App)
-   cannot be used: we need our own App's private key.
+   cannot be used: `app` and `broker` mode need our own App's private key, and
+   `user` mode needs our own App's Client ID and device flow.
 
 ### Person: connect in DSH
 
 1. Install the plugin (Discover, or the `cordis.patch.yml` row) and fill one
-   connection (App ID, key reference or client ID, owners).
-2. The Plugins page shows **GitHub App: Agent OS**. In `app` and `broker`
-   mode it shows *Connected as agent-os[bot]*. In `user` mode **Connect**
-   shows a code and opens `https://github.com/login/device`; after the person
-   approves, it shows *Connected as <login>*.
+   connection (App ID, key reference or client ID, owners). Agent OS renders
+   the `user` connection for each person; the person does not edit that row.
+2. The Plugins page shows **GitHub App: Agent OS**. In Agent OS `user` mode
+   the account starts **Not connected**. **Connect** shows a code and opens
+   `https://github.com/login/device`; after the person approves, it shows
+   *Connected as <login>*. **Disconnect** ends that grant. In `app` and
+   `broker` mode the page shows *Connected as agent-os[bot]* with no Connect
+   step.
 3. **Set up Git** (one click) adds the credential helper to Git's global
    config. Platforms can preset it in the image instead.
 4. In a conversation: `git clone https://github.com/<owner>/<repo>`, commit,
    `git push`, `gh pr create`. Nothing asks for a password; the PR panel shows
-   the pull request.
+   the pull request. In Agent OS those actions run as the connected GitHub
+   login. If the account is not connected, Git and `gh` fail closed and the
+   helper tells the person to connect on the Plugins page.
 
 ## Interfaces
 
@@ -279,14 +295,19 @@ mode) or `GET /v1/status` on the broker. It never mints a repository token.
 
 ### Model experience
 
-One `ctx.systemPrompt` section, at most a few lines:
+One `ctx.systemPrompt` section, at most a few lines. In Agent OS `user` mode,
+when the person is connected:
 
-> GitHub: connected as agent-os[bot] for jolearningusa on github.com. Use
+> GitHub: connected as <login> for jolearningusa on github.com. Use
 > `git` and `gh` (or `"$DSH_GITHUB_APP_GH"` when the wrapper is not on
 > `PATH`) as usual; credentials are supplied automatically for each
 > repository. Do not run `gh auth login`, ask for tokens, or write tokens to
 > files. If a push fails with "not installed", tell the user to install the
-> GitHub App on that repository.
+> GitHub App on that repository. If GitHub is not connected, tell the user to
+> open the Plugins page and click Connect.
+
+In `app` or `broker` mode the same section names `<app-slug>[bot]` instead of
+the person's login.
 
 ## Boundaries: security, privacy, data
 
@@ -335,8 +356,12 @@ One `ctx.systemPrompt` section, at most a few lines:
 - AC-5: A token cached for one repository is not served for another (unit
   test of routing and the cache key).
 - AC-6: In `user` mode, Connect completes the device flow, the account shows
-  the person's login, a PR in AC-2 is authored by that login, and an expired
-  access token is refreshed without a prompt.
+  the person's login, `gh pr create` opens a PR authored by that login, and
+  an expired access token is refreshed without a prompt. Before Connect,
+  `git push` and `gh pr create` fail with `github-app/not-connected` and no
+  prompt. After Connect, `grep -r` for the access token and refresh token
+  over `DSH_HOME`, the workspace and the DSH log directory finds nothing; the
+  grant lives only in DSH's credential store.
 - AC-7: In `broker` mode the plugin stores nothing and serves tokens from a
   stub broker; broker errors map to the socket errors above.
 - AC-8: The plugin's entry in `catalog/index.json` passes
@@ -353,6 +378,8 @@ git clone https://github.com/<owner>/<test-repo> && cd <test-repo>
 git commit --allow-empty -m test && git push
 gh pr create --fill
 grep -r "ghs_" "$DSH_HOME" . || echo clean
+# user mode (Agent OS): Plugins page Connect, then the same push and PR as the person
+grep -rE "ghu_|ghr_" "$DSH_HOME" . || echo clean
 ```
 
 ## Rollout and rollback
@@ -361,8 +388,8 @@ grep -r "ghs_" "$DSH_HOME" . || echo clean
 |---|---|
 | GA1 | `app` mode, token socket, credential helper, `gh` wrapper, runtime context, tests (AC-1..AC-5) |
 | GA2 | Plugins page account, **Set up Git**, `ghCommand` override for forge-github |
-| GA3 | `broker` mode (AC-7); agent-os `userd` broker (agent-os CW4) |
-| GA4 | `user` mode with device flow and refresh (AC-6) |
+| GA3 | `broker` mode (AC-7). Kept as an available mode; Agent OS does not use it for the user-facing path |
+| GA4 | `user` mode with device flow and refresh (AC-6). Agent OS user-facing path (agent-os CW4) |
 | GA6 | Optional: register GitHub's MCP server through `ctx.mcpManager`, authorized by the same connection (see Connectors tab, MCP and this plugin) |
 | GA5 | Publish: entry in `catalog/index.json` (AC-8), npm `@jolearningusa/dsh-github-app`, README in English and Chinese; offer it upstream to DSH's `connector/` group |
 
@@ -385,9 +412,11 @@ removes them.
 
 1. Package name: `@jolearningusa/dsh-github-app` (proposed) or a neutral
    scope for the community version?
-2. ~~Default mode for Agent OS~~ Decided 2026-12-20: bot (`broker` with
-   installation tokens). `user` mode (GA4) stays in the plugin for other DSH
-   users but is not needed by Agent OS.
+2. ~~Default mode for Agent OS~~ Decided 2026-12-20 (later the same day):
+   personal connect. Agent OS uses `user` mode (GA4, device flow). A person
+   connects their own GitHub account on the DSH Plugins page. `app` and
+   `broker` stay available modes in this plugin. The earlier same-day
+   decision for bot / `broker` is superseded.
 3. Offer it upstream to DeepSeek once GA2 works, or keep it in our index only?
 4. Do GA6 (GitHub MCP tools from the same connection), or leave GitHub MCP as
    a custom server people add themselves?
