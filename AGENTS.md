@@ -29,9 +29,11 @@ Submodule path: `llm-agents/` in
 ## Source of truth
 
 - `catalogd`: [`docs/specs/catalogd.md`](docs/specs/catalogd.md). How the
-  platform uses the catalog (workspaces, specialists, mounts, the
-  `/__gate/catalog` page): agent-os
-  `docs/dsh_specs/dsh-workspaces-specialists.md`.
+ platform uses the catalog (workspaces, specialists, mounts, the
+ `/__gate/catalog` page): agent-os
+ `docs/dsh_specs/dsh-workspaces-specialists.md`.
+- GitHub App connector harness plugin (`catalog/harness-plugins/github-app/`):
+ [`docs/specs/github-app-connector.md`](docs/specs/github-app-connector.md).
 - Harness plugin market index (W5 in this repo):
   [`docs/specs/harness-index.md`](docs/specs/harness-index.md).
 - GitHub App connector harness plugin (`catalog/harness-plugins/github-app/`):
@@ -97,6 +99,10 @@ cargo deny --locked check        # licenses, RustSec advisories, crate sources
 npm ci --prefix scripts/harness-index
 node --test scripts/harness-index/*.test.mjs
 scripts/gen-harness-index --check
+
+# GitHub App connector (CI: .github/workflows/github-app.yml)
+cd catalog/harness-plugins/github-app
+node --test test/*.test.ts
 
 # shared skill scripts (CI: .github/workflows/shared-skills.yml)
 ls -d shared/skills/*/scripts | xargs -I{} python3 -m unittest discover -s {} -p 'test_*.py'

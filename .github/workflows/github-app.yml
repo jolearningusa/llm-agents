@@ -1,0 +1,32 @@
+name: github-app
+
+on:
+  pull_request:
+    paths:
+      - "catalog/harness-plugins/github-app/**"
+      - ".github/workflows/github-app.yml"
+  push:
+    branches: [main]
+    paths:
+      - "catalog/harness-plugins/github-app/**"
+      - ".github/workflows/github-app.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Unit tests
+        working-directory: catalog/harness-plugins/github-app
+        run: node --test test/*.test.ts

@@ -1,0 +1,14 @@
+# GitHub App connector. Agent OS user-facing path is personal connect:
+# mode user, GitHub device flow at https://github.com/login/device.
+# Replace GITHUB_APP_CLIENT_ID with the platform GitHub App Client ID.
+# The Client ID is public. Never put a private key, client secret, or token here.
+- insert:
+    - id: github-app
+      name: '@jolearningusa/dsh-github-app'
+      config:
+        connections:
+          - id: agent-os
+            host: github.com
+            mode: user
+            owners: ['*']
+            clientId: GITHUB_APP_CLIENT_ID
