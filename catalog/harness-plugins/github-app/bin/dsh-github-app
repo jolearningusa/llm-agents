@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const { runCli } = await import(pathToFileURL(join(here, '../src/cli.ts')).href)
+await runCli(process.argv, process.argv[1] ?? '')

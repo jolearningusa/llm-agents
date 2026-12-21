@@ -1,0 +1,4 @@
+{
+  "title": "GitHub App",
+  "description": "Connect a GitHub App so git and gh use short-lived tokens. Agent OS user mode: a person connects their own GitHub account on the Plugins page."
+}

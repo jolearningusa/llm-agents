@@ -1,0 +1,58 @@
+{
+  "name": "@jolearningusa/dsh-github-app",
+  "version": "0.1.0",
+  "description": "Connect GitHub to DSH with a GitHub App: device-flow user grants, short-lived tokens for git and gh, Plugins page account",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "category": "plugins"
+  },
+  "main": "./src/index.ts",
+  "bin": {
+    "dsh-github-app": "./bin/dsh-github-app",
+    "gh": "./bin/gh"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "src",
+    "bin",
+    "README.md",
+    "locale"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "dsh",
+    "github",
+    "github-app",
+    "connector"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-authorization": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-connector-account": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-shell-env": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-authorization": { "optional": true },
+    "@deepseek-ai/dsh-client-ui-connector-account": { "optional": true },
+    "@deepseek-ai/dsh-credentials": { "optional": true },
+    "@deepseek-ai/dsh-shell-env": { "optional": true },
+    "@deepseek-ai/dsh-system-prompt": { "optional": true }
+  }
+}

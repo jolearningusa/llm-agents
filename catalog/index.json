@@ -85,6 +85,46 @@
           }
         }
       ]
+    },
+    {
+      "name": "@jolearningusa/dsh-github-app",
+      "title": "GitHub App",
+      "description": "Connect a GitHub App so git and gh use short-lived tokens. Agent OS user mode: a person connects their own GitHub account on the Plugins page.",
+      "repository": {
+        "url": "https://github.com/jolearningusa/llm-agents",
+        "directory": "catalog/harness-plugins/github-app"
+      },
+      "metadata": {
+        "category": "plugins",
+        "labels": [
+          "reviewed",
+          "agent-os"
+        ],
+        "keywords": [
+          "dsh",
+          "github",
+          "github-app",
+          "connector"
+        ]
+      },
+      "dist-tags": {
+        "latest": "0.1.0"
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797832650,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/jolearningusa/llm-agents",
+            "commit": "f1656fda634efd682088c93f0fed37f9ce3f3ce7",
+            "path": "catalog/harness-plugins/github-app"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.4"
+          }
+        }
+      ]
     }
   ]
 }
