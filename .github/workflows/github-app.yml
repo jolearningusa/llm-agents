@@ -30,3 +30,9 @@ jobs:
       - name: Unit tests
         working-directory: catalog/harness-plugins/github-app
         run: node --test test/*.test.ts
+      - name: Install pinned DSH packages
+        working-directory: catalog/harness-plugins/github-app
+        run: npm ci --prefix test/dsh
+      - name: Activation in DSH
+        working-directory: catalog/harness-plugins/github-app
+        run: node --test test/dsh/*.test.ts

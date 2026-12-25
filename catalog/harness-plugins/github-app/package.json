@@ -1,6 +1,6 @@
 {
   "name": "@jolearningusa/dsh-github-app",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connect GitHub to DSH with a GitHub App: device-flow user grants, short-lived tokens for git and gh, Plugins page account",
   "type": "module",
   "license": "MIT",
@@ -50,9 +50,6 @@
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-authorization": { "optional": true },
-    "@deepseek-ai/dsh-client-ui-connector-account": { "optional": true },
-    "@deepseek-ai/dsh-credentials": { "optional": true },
-    "@deepseek-ai/dsh-shell-env": { "optional": true },
-    "@deepseek-ai/dsh-system-prompt": { "optional": true }
+    "@deepseek-ai/dsh-client-ui-connector-account": { "optional": true }
   }
 }

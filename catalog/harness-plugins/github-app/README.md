@@ -51,6 +51,9 @@ The host listens on `$DSH_HOME/run/github-app.sock` (`0600`) and answers `POST /
 ```bash
 cd catalog/harness-plugins/github-app
 node --test test/*.test.ts
+npm ci --prefix test/dsh && node --test test/dsh/*.test.ts
 ```
+
+`test/dsh/` starts the plugin under DSH's real Cordis and services at the version pinned in `test/dsh/package.json`. Keep that version in step with the DSH version agent-os runs.
 
 GitHub is stubbed. Tests do not use a real Client ID, private key, or token.

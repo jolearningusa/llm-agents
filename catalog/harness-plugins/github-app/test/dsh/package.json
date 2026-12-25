@@ -1,0 +1,14 @@
+{
+  "name": "dsh-github-app-activation-test",
+  "private": true,
+  "type": "module",
+  "description": "Pinned DSH packages for the activation test. Keep in step with engines.dsh and the DSH version agent-os pins",
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-authorization": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-connector-account": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-shell-env": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.4"
+  }
+}

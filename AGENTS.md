@@ -103,6 +103,7 @@ scripts/gen-harness-index --check
 # GitHub App connector (CI: .github/workflows/github-app.yml)
 cd catalog/harness-plugins/github-app
 node --test test/*.test.ts
+npm ci --prefix test/dsh && node --test test/dsh/*.test.ts   # activation in DSH
 
 # shared skill scripts (CI: .github/workflows/shared-skills.yml)
 ls -d shared/skills/*/scripts | xargs -I{} python3 -m unittest discover -s {} -p 'test_*.py'

@@ -23,6 +23,12 @@ export type * from './types.ts'
 
 export const name = 'github-app'
 
+/**
+ * Services this plugin cannot run without. Cordis refuses `ctx.<service>` for
+ * anything not declared here; optional services go through `ctx.inject`.
+ */
+export const inject = ['credentials', 'systemPrompt', 'shellEnv']
+
 export interface GithubAppRuntime {
   readonly config: PluginConfig
   readonly tokens: TokenService
@@ -51,19 +57,16 @@ export function createRuntime(
   }
 }
 
-function credentialsFrom(ctx: CordisContext): DshCredentialStore | MemoryCredentialStore {
-  if (ctx.credentials !== undefined) return new DshCredentialStore(ctx.credentials)
-  return new MemoryCredentialStore()
-}
-
-export async function apply(ctx: CordisContext, rawConfig: unknown = {}): Promise<GithubAppRuntime> {
-  const runtime = createRuntime(rawConfig, { credentials: credentialsFrom(ctx) })
+export async function apply(ctx: CordisContext, rawConfig: unknown = {}): Promise<void> {
+  const runtime = createRuntime(rawConfig, { credentials: new DshCredentialStore(ctx.credentials) })
+  // Registered before start, so a failure further down also closes the socket.
+  ctx.effect(() => () => runtime.stop(), 'github-app: token socket')
   await runtime.start()
 
   const socketPath = runtime.config.socketPath
   const wrapper = ghWrapperPath()
 
-  ctx.shellEnv?.register({
+  ctx.shellEnv.register({
     name: 'github-app',
     variables: {
       DSH_GITHUB_APP_SOCKET: { description: 'Unix socket of the GitHub App token service' },
@@ -75,17 +78,19 @@ export async function apply(ctx: CordisContext, rawConfig: unknown = {}): Promis
     }),
   })
 
-  const publishPrompt = async (): Promise<void> => {
-    const statuses = await runtime.tokens.status()
-    const text = githubPrompt(runtime.config, statuses)
-    ctx.systemPrompt?.section({
-      name: 'github-app',
-      text,
-    })
+  // One section for the plugin's lifetime; DSH reads the text on each assembly.
+  let promptText = ''
+  const refreshPrompt = async (): Promise<void> => {
+    promptText = githubPrompt(runtime.config, await runtime.tokens.status())
   }
-  await publishPrompt()
+  await refreshPrompt()
+  ctx.systemPrompt.section({
+    name: 'github-app',
+    order: ctx.systemPrompt.getSectionOrder('MCP_SERVERS'),
+    text: () => promptText,
+  })
 
-  const registerAccounts = (scope: CordisContext): void => {
+  ctx.inject(['connectorAccounts'], (scope) => {
     runtime.config.connections.forEach((connection, index) => {
       const source = new GithubAccountSource(runtime.tokens, connection)
       const operations = [
@@ -98,30 +103,25 @@ export async function apply(ctx: CordisContext, rawConfig: unknown = {}): Promis
           { kind: 'disconnect', notice: { en: 'GitHub disconnected', zh: '已断开 GitHub' } },
         )
       }
-      scope.connectorAccounts?.register({
+      scope.effect(() => source.observe(() => {
+        void refreshPrompt()
+      }), 'github-app: prompt refresh')
+      // The registry does not tie an account to this plugin's lifetime itself.
+      scope.effect(() => scope.connectorAccounts.register({
         key: accountKey(connection.id),
         ...index === 0 ? { packageName: PACKAGE_NAME } : {},
         source,
         operations,
         copy: accountCopy(connection),
         present: presentAccount,
-      })
-      source.observe(() => {
-        void publishPrompt()
-      })
+      }), 'github-app: Plugins page account')
     })
-  }
+  })
 
-  if (typeof ctx.inject === 'function') {
-    ctx.inject(['connectorAccounts'], (scope) => registerAccounts(scope))
-  } else if (ctx.connectorAccounts !== undefined) {
-    registerAccounts(ctx)
-  }
-
-  if (ctx.authorization !== undefined) {
+  ctx.inject(['authorization'], (scope) => {
     for (const connection of runtime.config.connections) {
       if (connection.mode !== 'user') continue
-      ctx.authorization.registerFlow({
+      scope.authorization.registerFlow({
         key: grantKey(connection.id),
         label: `GitHub App: ${connection.id}`,
         methods: [{ id: 'device', label: 'Connect with GitHub device login' }],
@@ -151,10 +151,8 @@ export async function apply(ctx: CordisContext, rawConfig: unknown = {}): Promis
         },
       })
     }
-  }
-
-  ctx.effect?.(() => () => runtime.stop())
-  return runtime
+  })
 }
 
-export default { name, apply }
+// DSH's loader takes the default export, so it must carry `inject` too.
+export default { name, inject, apply }

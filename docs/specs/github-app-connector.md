@@ -293,6 +293,20 @@ One `ctx.connectorAccounts` registration per connection, key
 The check signs a JWT and calls `GET /app` (app mode), `GET /user` (user
 mode) or `GET /v1/status` on the broker. It never mints a repository token.
 
+### Services and activation
+
+DSH refuses `ctx.<service>` unless the plugin declared the service, so:
+
+- `inject = ['credentials', 'systemPrompt', 'shellEnv']`, on both the module
+  and its default export (DSH's loader reads the default export). These are
+  required: without DSH's credential store the plugin does not start, rather
+  than keeping grants in memory.
+- `connectorAccounts` and `authorization` are optional and are read only inside
+  `ctx.inject([...], scope => …)`.
+- `apply` returns nothing (DSH rejects any other return value). The socket,
+  prompt section, shell variables, account and sign-in flow are all withdrawn
+  when the plugin is switched off, so it can be switched on again.
+
 ### Model experience
 
 One `ctx.systemPrompt` section, at most a few lines. In Agent OS `user` mode,
@@ -366,12 +380,16 @@ the person's login.
   stub broker; broker errors map to the socket errors above.
 - AC-8: The plugin's entry in `catalog/index.json` passes
   `parseMarketIndex` and installs through DSH Discover.
+- AC-9: Under DSH's own Cordis and services at the pinned version, the plugin
+  starts, registers everything above, withdraws it when switched off, and
+  starts again (`test/dsh/`).
 
 ## Verification
 
 ```bash
 cd catalog/harness-plugins/github-app
 node --test test/*.test.ts            # JWT signing with a test key, routing, credential protocol, repo detection, socket errors (GitHub stubbed)
+npm ci --prefix test/dsh && node --test test/dsh/*.test.ts   # activation under DSH's real Cordis and services
 scripts/gen-harness-index --check     # from the repo root
 # by hand in a DSH shell, against a real test App on a throwaway repo:
 git clone https://github.com/<owner>/<test-repo> && cd <test-repo>
