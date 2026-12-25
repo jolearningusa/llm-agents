@@ -29,3 +29,5 @@ the first self-learning pass.
 ## Changelog
 
 - 2026-12-20: initial version, generalized from agent-os `diff-review`.
+- 2026-12-24: the owner's own PRs are reviewed when asked (label
+  `pr-review: requested` or in words), never by the session that wrote them.

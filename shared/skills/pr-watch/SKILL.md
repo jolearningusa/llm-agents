@@ -1,6 +1,6 @@
 ---
 name: pr-watch
-description: Watch a repository's open pull requests that are waiting for review, filter them (skip the owner's own PRs unless asked, optionally only PRs where the owner is a requested reviewer, skip drafts and PRs with no new commits since the last review), run pr-review on each, and mark each ready to merge or needs update. Use for a scheduled or on-demand "review my PR queue" run. For one specific PR, use pr-review directly.
+description: Watch a repository's open pull requests that are waiting for review, filter them (skip the owner's own PRs unless a review was asked for, optionally only PRs where the owner is a requested reviewer, skip drafts and PRs with no new commits since the last review), run pr-review on each, and mark each ready to merge or needs update. Use for a scheduled or on-demand "review my PR queue" run. For one specific PR, use pr-review directly.
 ---
 
 # pr-watch
@@ -29,7 +29,7 @@ override them. Say which filters you used in the final reply.
 
 | Filter | Default | Flag |
 | --- | --- | --- |
-| Skip PRs the owner authored | on | `--include-own` turns it off ("include my PRs") |
+| Skip PRs the owner authored, unless labeled `pr-review: requested` | on | `--include-own` reviews all of them ("include my PRs"); `--ask-label LABEL` (repeatable) replaces the label |
 | Only PRs where the owner is a requested reviewer | off | `--only-requested` ("only ones assigned to me") |
 | Skip drafts (not published for review) | on | `--include-drafts` |
 | Skip bot PRs (`*[bot]`) | on | `--include-bots` |
@@ -37,6 +37,11 @@ override them. Say which filters you used in the final reply.
 | Skip PRs with no new commits since the owner's last review | always | (a `wait-ci` verdict gets a cheap CI recheck instead) |
 | PRs reviewed per run | 8 | `--limit N` |
 | Verdict as labels, not approvals | on | "verdict-mode review" only when the person allows approving for them |
+
+Agents open PRs under the owner's account, so an own PR may well be another
+agent's work. The `pr-review: requested` label asks for its review. Leave the
+label on: later runs then review new commits too. Drafts still wait until they
+are marked ready. Never add the label yourself to get a PR into the queue.
 
 ## 3. Plan
 
@@ -55,7 +60,7 @@ count by reason, write the log, and stop.
 
 For each entry with mode `full`, `delta`, `rereview` or `recheck`, in plan
 order, run pr-review steps 3–6 with that entry (`mode`, `since`,
-`next_finding`). Review PRs one at a time; each pr-review already runs its
+`next_finding`). Skip and report a PR this session wrote (pr-review hard limits). Review PRs one at a time; each pr-review already runs its
 aspect sub-agents in parallel. A failure on one PR (GitHub error, head moved)
 is noted and the run moves on.
 

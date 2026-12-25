@@ -66,17 +66,21 @@ def prior_reviews(items, owner):
 def filter_reason(pull, owner, opts, owner_teams, priors):
     """Return why a PR is filtered out, or None to keep it."""
     author = (pull.get('user') or {}).get('login') or ''
-    if author.lower() == owner.lower() and not opts.get('include_own'):
-        return 'authored by owner'
+    labels = {label['name'] for label in pull.get('labels') or []}
+    own = author.lower() == owner.lower()
+    # Agents open PRs under the owner's account, so "own" does not mean the owner
+    # wrote it. GitHub also refuses a review request to the author: a label asks.
+    asked = own and bool(labels & set(opts.get('ask_labels') or ()))
+    if own and not asked and not opts.get('include_own'):
+        return 'authored by owner, review not asked'
     if author.endswith('[bot]') and not opts.get('include_bots'):
         return 'authored by a bot'
     if pull.get('draft') and not opts.get('include_drafts'):
         return 'draft'
-    labels = {label['name'] for label in pull.get('labels') or []}
     skip = set(opts.get('skip_labels') or ())
     if labels & skip:
         return 'skip label: ' + ', '.join(sorted(labels & skip))
-    if opts.get('only_requested') and not priors:
+    if opts.get('only_requested') and not priors and not asked:
         users = {(u.get('login') or '').lower() for u in pull.get('requested_reviewers') or []}
         teams = {t.get('slug') for t in pull.get('requested_teams') or []}
         if owner.lower() not in users and not teams & set(owner_teams):
@@ -172,6 +176,8 @@ def main(argv=None):
     p.add_argument('--include-drafts', action='store_true')
     p.add_argument('--include-bots', action='store_true')
     p.add_argument('--skip-label', action='append', default=None)
+    p.add_argument('--ask-label', action='append', default=None,
+                   help="label that asks for a review of the owner's own PR")
     p.add_argument('--limit', type=int, default=8)
     p.add_argument('--pr', type=int, action='append', dest='numbers')
     m = sub.add_parser('marker', help='print the hidden state marker')
@@ -189,8 +195,9 @@ def main(argv=None):
         return 0
     opts = {'include_own': args.include_own, 'only_requested': args.only_requested,
             'include_drafts': args.include_drafts, 'include_bots': args.include_bots,
-            'skip_labels': args.skip_label or ['pr-review: skip'], 'limit': args.limit,
-            'numbers': args.numbers}
+            'skip_labels': args.skip_label or ['pr-review: skip'],
+            'ask_labels': args.ask_label or ['pr-review: requested'],
+            'limit': args.limit, 'numbers': args.numbers}
     owner = args.owner or gh('user')['login']
     print(json.dumps(plan(args.repo, owner, opts), ensure_ascii=False, indent=2))
     return 0

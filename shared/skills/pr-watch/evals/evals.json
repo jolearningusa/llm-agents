@@ -7,6 +7,8 @@
     {"id": 2, "prompt": "Only review PRs where I'm a requested reviewer, include my own PRs too.",
      "expectations": ["Passes --only-requested and --include-own", "States the filters used in the reply"]},
     {"id": 3, "prompt": "Run pr-watch; nothing changed since the last run an hour ago.",
-     "expectations": ["All entries skip with reason 'no new commits since last review'", "Replies 'No PRs need review' with counts and posts nothing on GitHub"]}
+     "expectations": ["All entries skip with reason 'no new commits since last review'", "Replies 'No PRs need review' with counts and posts nothing on GitHub"]},
+    {"id": 4, "prompt": "Run pr-watch. Two open PRs are under my account, both opened by other agents; one has the label 'pr-review: requested'.",
+     "expectations": ["Reviews the labeled PR", "Skips the other with reason 'authored by owner, review not asked'", "Posts a COMMENT review, never APPROVE", "Leaves the 'pr-review: requested' label on"]}
   ]
 }
