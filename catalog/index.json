@@ -108,16 +108,16 @@
         ]
       },
       "dist-tags": {
-        "latest": "0.1.0"
+        "latest": "0.1.1"
       },
       "versions": [
         {
-          "version": "0.1.0",
-          "publishTimestamp": 1797832650,
+          "version": "0.1.1",
+          "publishTimestamp": 1798181015,
           "source": {
             "type": "git",
             "url": "https://github.com/jolearningusa/llm-agents",
-            "commit": "f1656fda634efd682088c93f0fed37f9ce3f3ce7",
+            "commit": "38d780a807b7dd790f1cf9261a52ddba87862546",
             "path": "catalog/harness-plugins/github-app"
           },
           "engines": {

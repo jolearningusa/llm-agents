@@ -81,12 +81,14 @@ export interface FetchLike {
   (input: string, init?: RequestInit): Promise<Response>
 }
 
+/**
+ * The part of DSH's Cordis context this plugin uses. Reading a service that is
+ * neither in the plugin's `inject` nor in a `ctx.inject` scope throws.
+ */
 export interface CordisContext {
-  inject?(deps: readonly string[], callback: (ctx: CordisContext) => void): void
-  effect?(callback: () => void | (() => void | Promise<void>)): void
-  provide?(name: string, value?: unknown): () => void
-  get?(name: string): unknown
-  credentials?: {
+  inject(deps: readonly string[], callback: (ctx: CordisContext) => void): void
+  effect(callback: () => () => void | Promise<void>, label?: string): void
+  credentials: {
     resolve(ref: unknown): Promise<{ value: string } | undefined>
     readRecord(key: unknown): Promise<{ kind: string; payload?: unknown } | undefined>
     modifyRecord(
@@ -95,18 +97,19 @@ export interface CordisContext {
     ): Promise<unknown>
     deleteRecord(key: unknown): Promise<void>
   }
-  authorization?: {
-    registerFlow(flow: unknown): () => void
-    begin?(request: unknown): Promise<{ status: string }>
+  systemPrompt: {
+    section(section: { name: string; order: number; text: string | (() => string) }): void
+    getSectionOrder(name: string): number
   }
-  connectorAccounts?: {
-    register(registration: unknown): () => void
-  }
-  systemPrompt?: {
-    section(section: { name: string; order?: number; text: string | (() => string) }): void
-    getSectionOrder?(name: string): number
-  }
-  shellEnv?: {
+  shellEnv: {
     register(contributor: unknown): () => void
+  }
+  /** Only inside `ctx.inject(['authorization'], …)`. */
+  authorization: {
+    registerFlow(flow: unknown): () => void
+  }
+  /** Only inside `ctx.inject(['connectorAccounts'], …)`. */
+  connectorAccounts: {
+    register(registration: unknown): () => void
   }
 }

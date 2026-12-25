@@ -6,3 +6,4 @@
 .idea/
 .vscode/
 scripts/harness-index/node_modules/
+catalog/harness-plugins/github-app/test/dsh/node_modules/
