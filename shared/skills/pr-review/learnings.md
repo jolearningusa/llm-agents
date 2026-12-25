@@ -1,7 +1,7 @@
 # pr-review learnings
 
 Last self-learning pass: none · Logs reviewed through: none
-Unreviewed logs: 0
+Unreviewed logs: 1
 
 ## Stats
 
