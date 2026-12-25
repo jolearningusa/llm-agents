@@ -1,4 +1,4 @@
-"""Tests for pr_state.py (spec: docs/specs/pr-watch-review.md, PW-1..PW-6).
+"""Tests for pr_state.py (spec: docs/specs/pr-watch-review.md, PW-1..PW-6, PW-8).
 
 Run: python3 -m unittest discover -s shared/skills/pr-review/scripts -p 'test_*.py'
 """
@@ -32,8 +32,30 @@ def classify(p, items=(), compare='ahead', **opts):
 
 class Filters(unittest.TestCase):
     def test_own_pr_skipped_unless_included(self):  # PW-1
-        self.assertEqual(classify(pull(author='Owner'))['reason'], 'authored by owner')
+        self.assertEqual(classify(pull(author='Owner'))['reason'],
+                         'authored by owner, review not asked')
         self.assertEqual(classify(pull(author='owner'), include_own=True)['mode'], 'full')
+
+    def test_own_pr_reviewed_when_asked_by_label(self):  # PW-8
+        ask = 'pr-review: requested'
+
+        def own(items=(), labels=(ask,), **kw):
+            opts = {k: kw.pop(k) for k in ('only_requested', 'skip_labels') if k in kw}
+            return classify(pull(author='Owner', labels=labels, **kw), items,
+                            ask_labels=[ask], **opts)
+        self.assertEqual(own()['mode'], 'full')
+        self.assertEqual(own(labels=['other'])['reason'], 'authored by owner, review not asked')
+        # The owner cannot be a requested reviewer on their own PR: the label is the request.
+        self.assertEqual(own(only_requested=True)['mode'], 'full')
+        # The label stays on: unchanged heads are skipped, new commits get a delta.
+        self.assertEqual(own([review(H1)])['reason'], 'no new commits since last review')
+        self.assertEqual(own([review(H1)], head=H2)['mode'], 'delta')
+        # Other filters still apply.
+        self.assertEqual(own(draft=True)['reason'], 'draft')
+        self.assertEqual(own(labels=[ask, 'no'], skip_labels=['no'])['reason'], 'skip label: no')
+        # On someone else's PR the label does not replace a review request.
+        e = classify(pull(labels=[ask]), ask_labels=[ask], only_requested=True)
+        self.assertEqual(e['reason'], 'owner not a requested reviewer')
 
     def test_only_requested(self):  # PW-2
         self.assertEqual(classify(pull(), only_requested=True)['mode'], 'skip')

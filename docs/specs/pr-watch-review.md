@@ -26,7 +26,8 @@ PRs that have not changed since the last review.
 
 **In scope**
 
-- Selecting PRs: open, not draft, not authored by the owner (unless asked),
+- Selecting PRs: open, not draft, not authored by the owner (unless a review
+  is asked for, see [Own PRs](#own-prs)),
   optionally only where the owner is a requested reviewer, not already
   reviewed at the current head.
 - Reviewing by aspect with sub-agents, verifying findings, posting one review.
@@ -100,13 +101,14 @@ flowchart LR
 ```text
 python3 pr_state.py plan --repo OWNER/NAME [--owner LOGIN] [--include-own]
     [--only-requested] [--include-drafts] [--skip-label LABEL ...]
-    [--include-bots] [--limit N] [--pr N ...]
+    [--ask-label LABEL ...] [--include-bots] [--limit N] [--pr N ...]
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--owner` | `gh api user` login | Whose review queue this is; also the only account whose markers count |
-| `--include-own` | off | Also review PRs the owner authored |
+| `--include-own` | off | Also review every PR the owner authored |
+| `--ask-label` | `pr-review: requested` | An owner-authored PR with this label is reviewed without `--include-own` |
 | `--only-requested` | off | Only PRs where the owner (or one of their teams) is a requested reviewer, or that the owner already reviewed with a marker (GitHub drops a reviewer from the request list once they review) |
 | `--include-drafts` | off | Drafts are "not published for review" and skipped by default |
 | `--skip-label` | `pr-review: skip` | PRs with this label are skipped |
@@ -134,6 +136,22 @@ Output: JSON array, one entry per open PR, newest first:
 | `recheck` | Same head, but last verdict was `wait-ci` | No new review; re-evaluate CI and set the verdict |
 | `skip` | Same head and a final verdict, or filtered out | Nothing; `reason` says why |
 | `over-limit` | Would review, but past `--limit` | Left for the next run |
+
+### Own PRs
+
+Agents open PRs under the owner's account, so "authored by the owner" often
+means "written by an agent". Such a PR is reviewed when someone asks:
+
+- **By label:** `pr-review: requested` on the PR. GitHub does not allow a review
+  request to a PR's own author, so the label takes its place, also under
+  `--only-requested`. Setting labels needs triage rights, so an outside
+  contributor cannot use it. It stays on, so new commits get a `delta` review.
+- **In words:** naming the PR (pr-review), or "include my PRs" (`--include-own`).
+
+Not asked: skipped with reason `authored by owner, review not asked`. Draft,
+bot and skip-label filters still apply to a labeled PR. The session that wrote
+a PR never reviews it; the script cannot see this, so the agent checks it. On
+own PRs the review is always `COMMENT`, never `APPROVE`.
 
 ### `pr_state.py marker`
 
@@ -269,13 +287,14 @@ session has no sub-agent tool, the main agent does the aspects one by one.
 
 | ID | Requirement | Verified by |
 | --- | --- | --- |
-| PW-1 | Owner's own PRs skipped unless `--include-own` | `test_pr_state.py` |
+| PW-1 | Owner's own PRs skipped unless asked for (`--include-own` or PW-8) | `test_pr_state.py` |
 | PW-2 | `--only-requested` keeps requested or already-reviewed PRs only | `test_pr_state.py` |
 | PW-3 | Unchanged head with final verdict is skipped; `wait-ci` gives `recheck` | `test_pr_state.py` |
 | PW-4 | New commits give `delta`; rewritten history gives `rereview` | `test_pr_state.py` |
 | PW-5 | Markers by other accounts are ignored | `test_pr_state.py` |
 | PW-6 | Drafts, bots and skip-label PRs skipped by default; limit applies | `test_pr_state.py` |
 | PW-7 | Plan runs read-only against a real repo | `pr_state.py plan` on agent-os, output in PR |
+| PW-8 | Own PR with the ask label is reviewed, also under `--only-requested`; draft and skip-label filters still apply | `test_pr_state.py` |
 | PR-1 | Aspect sub-agents chosen from the change; verdict rules applied | First real run; session log |
 
 ## Implementation slices
