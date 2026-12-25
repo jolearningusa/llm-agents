@@ -210,6 +210,8 @@ is `admin` or `<team-id>` is listed in `X-Agent-OS-Teams`.
 | `POST /people/{id}/skills/{name}` / `DELETE /people/{id}/skills/{name}` | Self | Compatibility aliases of enable / disable (`204`), matching the shipped `dsh-catalog` plugin and the agent-os loopback forwarder |
 | `POST /requests {entry_id, distribution_id?, reason?}` | Any user | `201` with the queued request (`status: pending`). Does not install |
 | `GET /requests` | Any user (own rows); admin sees every row | `{requests: [...]}` |
+| `POST /requests/{id}/approve {commit?, confirm_hooks?}` | Server admin only | Installs the requested entry, pinned, and marks the request `installed`. See [Approve and deny](#approve-and-deny) |
+| `POST /requests/{id}/deny {reason?}` | Server admin only | Marks the request `denied` |
 | `GET /sources`, `POST /sources`, `DELETE /sources/{id}` | Server admin only (W2) | List, register (`source_type`, `trust_ceiling`), or remove configured external sources. Team maintainers cannot register a source |
 | `POST /sources/{id}/refresh` | Admin | Fetches latest upstream refs or discovery snapshots for the source and refreshes update status |
 | `GET /sources/{id}/plugins` | Admin | Browse plugins/skills/MCP servers discovered in the source with install & pin status |
@@ -316,8 +318,45 @@ returns the existing row with `200`.
 `GET /requests` returns `{requests: [...]}`. A non-admin sees only their own
 rows. Queue file: `<catalog>/requests.json`, atomic replace.
 
-C2 consumes this queue when an admin pins and unpacks. C1b does not add
-approve or deny routes.
+A row's `status` is `pending`, `installed` or `denied`. Decided rows carry
+`decided_at`, an optional `decision_reason`, and `decided_by`, which only
+admins see. Any C2 install of the same `entry_id` also marks its pending
+requests `installed`.
+
+### Approve and deny
+
+User request 2026-12-25: a request stayed pending with no way to approve it.
+
+`POST /requests/{id}/approve` installs the entry from the registry that lists
+it, through the same validation, unpacker and pin records as
+`POST /sources/{id}/install`. The admin does not register a source first.
+
+- **Commit:** the `sha` the marketplace pins, or, for a plugin that lives in
+  the marketplace's own repo, that repo's current commit.
+- **Folder:** exactly the `path` in the listing, for example
+  `external_plugins/github`. A path with `..` or a symlink is refused.
+- **Another repo:** a listing may name another repo (`https://…` or
+  `owner/name` on GitHub). It is mirrored at
+  `<catalog>/sources/ext.<registry>.<name>/`. No other scheme is accepted.
+- **Hooks or MCP:** the first call answers `409`
+  `{"error":"confirmation required","commit":…,"mcp":…,"hooks":…}`. The
+  second sends that `commit` with `confirm_hooks: true`, so what is installed
+  is what the admin reviewed. `confirm_hooks` without `commit` is `400`.
+- **Result:** `200` with the install record. The plugin is opt-in: it loads
+  only in workspaces that allow it.
+
+`POST /requests/{id}/deny` takes an optional `reason` (at most 500
+characters), shown to the requester. The person may request the entry again.
+
+| Failure | Behavior |
+|---|---|
+| Caller is not an admin | `403` `{"error":"forbidden"}` |
+| Unknown request id | `404` `{"error":"request not found"}` |
+| Request already installed or denied | `409` `{"error":"request already decided"}` |
+| Entry no longer listed | `404` `{"error":"catalog entry not found"}`; the request stays pending |
+| Entry has no plugin or skill folder with a manifest (MCP registry servers, manifest-less bundles) | `422` `{"error":"not installable"}`; the request stays pending |
+| Another source's plugin already uses the name | `409` `{"error":"name already installed"}`; upgrade or roll back that one instead |
+| Fetch or unpack fails | `503` / `400` as for an install; the request stays pending |
 
 ### Failures
 
@@ -462,7 +501,15 @@ Zone 3. Provenance (`source_id`, `commit`, `installed_by`, `installed_at`,
 `CatalogEntry` is written to `installed.json` with `lifecycle: installed`.
 Matching pending C1b requests for that `entry_id` become `status: installed`.
 
-If the plugin has `hooks/hooks.json`, `.mcp.json`, or is a harness plugin,
+For a custom source the plugin is looked up by folder name, first in the
+usual places (`<name>/`, `plugins/<name>/`), then anywhere the browse list
+finds it. For a registry it is the listed repo and path (see
+[Approve and deny](#approve-and-deny)). An installed plugin is `opt-in`
+unless `default_for` is `everyone`, and stays so when a later install
+rebuilds the unpacked tree. Installs run one at a time.
+
+If the plugin has `hooks/hooks.json`, `.mcp.json`, `hooks` or `mcpServers` in
+its manifest, or is a harness plugin,
 install returns `409` `{"error":"confirmation required", ...}` with the hook
 commands and MCP definitions unless `confirm_hooks` is true. The unpacker
 writes `plugins.patch.yml` only after that confirmation.
@@ -789,6 +836,7 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | C1b (done) | Per-person enable/disable (`POST /people/{id}/enable`, `disable`), `.catalog-skills` links, and non-admin install-request queue (`POST /requests`, `GET /requests`) | AC-2 |
 | C2 (done) | Generalized sources & discovery sync (`git_plugins`, `claude_marketplace_git`, `openai_marketplace_git`, `docker_mcp_git`, `mcp_registry_http`, optional `skills_sh_http` / `glama_http`), pinned install through the unpacker (including Agent Plugins 1.0), update checks, explicit upgrade and rollback | AC-8, AC-12, AC-13 |
 | C3 (done) | Team publishing (Path B) with immutable revisions, quarantine of hooks/MCP, clash rule | AC-14 |
+| C5 (done) | Admin approve and deny for install requests; installs from any registry folder or listed repo; opt-in kept across installs | AC-8 |
 | W5 index (this change) | `catalog/index.json` generated from harness plugins; see [`harness-index.md`](harness-index.md). `GET /index.json` already serves that file (C0) | AC-16 (index half) |
 | C4 | agent-os wiring (compose service, deploy submodule init), only if needed | — |
 

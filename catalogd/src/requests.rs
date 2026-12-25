@@ -1,9 +1,13 @@
-//! Non-admin install-request queue (C1b). Does not install or unpack.
+//! Install-request queue (C1b) and its admin decisions (C5). Installing an
+//! approved request happens in `sources.rs`.
 
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -13,6 +17,13 @@ use crate::{auth::CallerIdentity, catalog::UnifiedCatalog, schema::Lifecycle};
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 const MAX_REASON_LEN: usize = 500;
+
+/// Serializes read-modify-write of `requests.json` within this process.
+static QUEUE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_queue() -> MutexGuard<'static, ()> {
+    QUEUE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// One queued install request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +37,14 @@ pub struct InstallRequest {
     pub status: String,
     pub requested_by: String,
     pub requested_at: String,
+    /// Admin who approved or denied. Only admins see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+    /// Why an admin denied it, shown to the requester.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -44,6 +63,13 @@ pub struct InstallRequestBody {
     pub reason: Option<String>,
 }
 
+/// Body of `POST /requests/{id}/deny`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DenyBody {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct RequestListResponse {
     pub requests: Vec<InstallRequest>,
@@ -55,7 +81,9 @@ pub enum RequestError {
     Invalid,
     NotFound,
     AlreadyInstalled,
+    AlreadyDecided,
     NotRequestable,
+    RequestNotFound,
     Unavailable(io::ErrorKind),
 }
 
@@ -145,6 +173,14 @@ fn require_user(caller: &CallerIdentity) -> Result<&str, RequestError> {
         .ok_or(RequestError::Forbidden)
 }
 
+fn clean_reason(reason: Option<&str>) -> Result<Option<String>, RequestError> {
+    match reason.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) if r.len() > MAX_REASON_LEN => Err(RequestError::Invalid),
+        Some(r) => Ok(Some(r.to_owned())),
+        None => Ok(None),
+    }
+}
+
 /// Queue a discovered entry for admin review.
 pub fn submit_request(
     catalog_dir: &Path,
@@ -157,16 +193,7 @@ pub fn submit_request(
     if entry_id.is_empty() || entry_id.len() > 256 {
         return Err(RequestError::Invalid);
     }
-    let reason = match body
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(r) if r.len() > MAX_REASON_LEN => return Err(RequestError::Invalid),
-        Some(r) => Some(r.to_owned()),
-        None => None,
-    };
+    let reason = clean_reason(body.reason.as_deref())?;
     let distribution_id = body
         .distribution_id
         .as_deref()
@@ -189,6 +216,7 @@ pub fn submit_request(
         return Err(RequestError::Invalid);
     }
 
+    let _guard = lock_queue();
     let mut file = load_file(catalog_dir)?;
     if let Some(existing) = file
         .requests
@@ -206,6 +234,9 @@ pub fn submit_request(
         status: "pending".to_owned(),
         requested_by: user.to_owned(),
         requested_at: rfc3339_now(),
+        decided_by: None,
+        decided_at: None,
+        decision_reason: None,
     };
     tracing::info!(
         request = %req.id,
@@ -218,13 +249,65 @@ pub fn submit_request(
     Ok((req, true))
 }
 
-/// Mark pending C1b requests for `entry_id` as installed after a C2 pin.
-pub fn mark_requests_installed(catalog_dir: &Path, entry_id: &str) -> Result<(), RequestError> {
+/// The pending request `id`. A decided one is `AlreadyDecided`.
+pub fn pending_request(catalog_dir: &Path, id: &str) -> Result<InstallRequest, RequestError> {
+    let req = load_file(catalog_dir)?
+        .requests
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(RequestError::RequestNotFound)?;
+    if req.status != "pending" {
+        return Err(RequestError::AlreadyDecided);
+    }
+    Ok(req)
+}
+
+/// Turn a pending request down. The person may request the entry again later.
+pub fn deny_request(
+    catalog_dir: &Path,
+    caller: &CallerIdentity,
+    id: &str,
+    body: &DenyBody,
+) -> Result<InstallRequest, RequestError> {
+    if !caller.is_admin {
+        return Err(RequestError::Forbidden);
+    }
+    let admin = require_user(caller)?;
+    let reason = clean_reason(body.reason.as_deref())?;
+    let _guard = lock_queue();
+    let mut file = load_file(catalog_dir)?;
+    let req = file
+        .requests
+        .iter_mut()
+        .find(|r| r.id == id)
+        .ok_or(RequestError::RequestNotFound)?;
+    if req.status != "pending" {
+        return Err(RequestError::AlreadyDecided);
+    }
+    req.status = "denied".to_owned();
+    req.decided_by = Some(admin.to_owned());
+    req.decided_at = Some(rfc3339_now());
+    req.decision_reason = reason;
+    let denied = req.clone();
+    save_file(catalog_dir, &file)?;
+    tracing::info!(request = %denied.id, entry = %denied.entry_id, admin, "denied install request");
+    Ok(denied)
+}
+
+/// Mark every pending request for `entry_id` as installed after a pin.
+pub fn mark_requests_installed(
+    catalog_dir: &Path,
+    entry_id: &str,
+    admin: &str,
+) -> Result<(), RequestError> {
+    let _guard = lock_queue();
     let mut file = load_file(catalog_dir)?;
     let mut changed = false;
     for req in &mut file.requests {
         if req.entry_id == entry_id && req.status == "pending" {
             req.status = "installed".to_owned();
+            req.decided_by = Some(admin.to_owned());
+            req.decided_at = Some(rfc3339_now());
             changed = true;
         }
     }
@@ -246,6 +329,10 @@ pub fn list_requests(
         file.requests
             .into_iter()
             .filter(|r| r.requested_by == user)
+            .map(|r| InstallRequest {
+                decided_by: None,
+                ..r
+            })
             .collect()
     };
     Ok(RequestListResponse { requests })
