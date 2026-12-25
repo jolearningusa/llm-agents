@@ -3,6 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use serde::{Deserialize, Serialize};
@@ -12,14 +13,17 @@ use crate::{
     auth::CallerIdentity,
     catalog::load_unified_catalog,
     git::{self, GitError},
-    requests::{mark_requests_installed, rfc3339_now},
+    requests::{RequestError, mark_requests_installed, pending_request, rfc3339_now},
     schema::{
-        CatalogEntry, DefaultFor, ItemKind, Lifecycle, Origin, SourceType, TrustTier,
-        fill_compatibility, is_valid_kebab_name,
+        CatalogEntry, DefaultFor, ItemKind, Lifecycle, Origin, RegistryConfig, SourceType,
+        TrustTier, fill_compatibility, is_valid_kebab_name,
     },
     sync::{self, SyncError},
     unpack::{self, UnpackError},
 };
+
+/// Serializes installs within this process.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceRecord {
@@ -121,6 +125,16 @@ pub struct InstallBody {
     pub confirm_hooks: Option<bool>,
 }
 
+/// Body of `POST /requests/{id}/approve`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ApproveBody {
+    /// The commit the admin reviewed. Required with `confirm_hooks`.
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub confirm_hooks: Option<bool>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpgradeBody {
     pub commit: String,
@@ -135,6 +149,11 @@ pub enum SourceError {
     NotFound,
     Duplicate,
     Confirmation(Value),
+    /// The entry has no plugin or skill folder this server can install.
+    NotInstallable,
+    /// An installed plugin from another source already uses the name.
+    NameTaken,
+    Request(RequestError),
     UnpackFailed,
     Unavailable,
 }
@@ -539,80 +558,133 @@ fn plugin_name_from_body(body: &InstallBody) -> Result<String, SourceError> {
     Err(SourceError::Invalid)
 }
 
-fn checkout_for_install(
-    rt: &Runtime<'_>,
-    source_id: &str,
-    commit: &str,
-) -> Result<(PathBuf, Option<String>, String), SourceError> {
-    let file = load_sources(rt.catalog_dir)?;
-    if let Some(src) = file.sources.iter().find(|s| s.id == source_id) {
-        let mirror =
-            git::ensure_mirror(rt.catalog_dir, source_id, &src.url, src.auth_env.as_deref())
-                .map_err(|_| SourceError::Unavailable)?;
-        let work = rt.catalog_dir.join(".install-work").join(source_id);
-        git::checkout_commit(&mirror, commit, &work).map_err(|_| SourceError::NotFound)?;
-        return Ok((work, src.subpath.clone(), src.scope.clone()));
-    }
+/// A checked-out commit with the plugin or skill found in it.
+struct Checkout {
+    work: PathBuf,
+    plugin_dir: Option<PathBuf>,
+    scope: String,
+    entry_id: Option<String>,
+}
 
-    let registries = sync::load_registries(rt.catalog_dir);
-    if let Some(registry) = sync::find_registry(&registries, source_id)
-        && matches!(
-            registry.source_type,
-            SourceType::GitPlugins
-                | SourceType::ClaudeMarketplaceGit
-                | SourceType::OpenaiMarketplaceGit
-                | SourceType::DockerMcpGit
-        )
-    {
-        let mirror = git::ensure_mirror(
+fn checkout_custom(
+    rt: &Runtime<'_>,
+    src: &SourceRecord,
+    name: &str,
+    commit: &str,
+) -> Result<Checkout, SourceError> {
+    let mirror = git::ensure_mirror(rt.catalog_dir, &src.id, &src.url, src.auth_env.as_deref())
+        .map_err(|_| SourceError::Unavailable)?;
+    let work = rt.catalog_dir.join(".install-work").join(&src.id);
+    git::checkout_commit(&mirror, commit, &work).map_err(|_| SourceError::NotFound)?;
+    Ok(Checkout {
+        plugin_dir: unpack::find_plugin_dir(&work, name, src.subpath.as_deref()),
+        work,
+        scope: src.scope.clone(),
+        entry_id: None,
+    })
+}
+
+/// Mirror folder of a plugin that a registry lists from another repo. Source
+/// ids are kebab-case, so the dots keep it apart from every source's mirror.
+fn external_mirror_id(registry_id: &str, name: &str) -> String {
+    format!("ext.{registry_id}.{name}")
+}
+
+/// The git URL of a repo named in a registry. `owner/name` is GitHub. Only a
+/// registry that is itself a local mirror may point at local repos.
+fn external_repo_url(registry_url: &str, repo: &str) -> Option<String> {
+    if repo.starts_with("https://") {
+        return Some(repo.to_owned());
+    }
+    if repo.starts_with("file://") && registry_url.starts_with("file://") {
+        return Some(repo.to_owned());
+    }
+    let ok = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '-'])
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    match repo.split('/').collect::<Vec<_>>()[..] {
+        [owner, name] if ok(owner) && ok(name) => {
+            Some(format!("https://github.com/{owner}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+fn is_git_registry(registry: &RegistryConfig) -> bool {
+    matches!(
+        registry.source_type,
+        SourceType::GitPlugins
+            | SourceType::ClaudeMarketplaceGit
+            | SourceType::OpenaiMarketplaceGit
+            | SourceType::DockerMcpGit
+    )
+}
+
+fn snapshot_entry(
+    catalog_dir: &Path,
+    registry_id: &str,
+    name: &str,
+    entry_id: Option<&str>,
+) -> Option<CatalogEntry> {
+    let entries = sync::read_snapshot(catalog_dir, registry_id)?.entries;
+    entries
+        .iter()
+        .find(|e| Some(e.id.as_str()) == entry_id && e.slug == name)
+        .or_else(|| entries.iter().find(|e| e.slug == name))
+        .cloned()
+}
+
+/// Check out a registry item from the repo and folder its listing names.
+fn checkout_registry(
+    rt: &Runtime<'_>,
+    registry: &RegistryConfig,
+    name: &str,
+    entry_id: Option<&str>,
+    commit: &str,
+) -> Result<Checkout, SourceError> {
+    let entry = snapshot_entry(rt.catalog_dir, &registry.id, name, entry_id);
+    let listed = entry.as_ref().and_then(|e| e.sources.first());
+    let repo = listed
+        .and_then(|s| s.repo.clone())
+        .or_else(|| entry.as_ref().and_then(|e| e.canonical_repo.clone()));
+    let external = match repo {
+        Some(repo) if !is_git_registry(registry) || repo != registry.url => {
+            Some(external_repo_url(&registry.url, &repo).ok_or(SourceError::Invalid)?)
+        }
+        None if !is_git_registry(registry) => return Err(SourceError::NotFound),
+        _ => None,
+    };
+    let (mirror_id, mirror) = if let Some(url) = external {
+        let id = external_mirror_id(&registry.id, name);
+        git::set_origin(&git::mirror_path(rt.catalog_dir, &id), &url)
+            .and_then(|()| git::ensure_mirror(rt.catalog_dir, &id, &url, None))
+            .map(|mirror| (id, mirror))
+    } else {
+        git::ensure_mirror(
             rt.catalog_dir,
-            source_id,
+            &registry.id,
             &registry.url,
             registry.auth_env.as_deref(),
         )
-        .map_err(|_| SourceError::Unavailable)?;
-        let work = rt.catalog_dir.join(".install-work").join(source_id);
-        git::checkout_commit(&mirror, commit, &work).map_err(|_| SourceError::NotFound)?;
-        return Ok((work, None, "platform".to_owned()));
+        .map(|mirror| (registry.id.clone(), mirror))
     }
-    Err(SourceError::NotFound)
-}
-
-fn checkout_http_entry(
-    rt: &Runtime<'_>,
-    source_id: &str,
-    name: &str,
-    commit: &str,
-) -> Result<(PathBuf, Option<String>, String, String), SourceError> {
-    let snapshot = sync::read_snapshot(rt.catalog_dir, source_id).ok_or(SourceError::NotFound)?;
-    let entry = snapshot
-        .entries
-        .iter()
-        .find(|e| e.slug == name || e.id.ends_with(&format!("/{name}")))
-        .ok_or(SourceError::NotFound)?;
-    let repo = entry
-        .sources
-        .iter()
-        .find_map(|s| s.repo.clone())
-        .or_else(|| entry.canonical_repo.clone())
-        .ok_or(SourceError::Invalid)?;
-    let url = if git::is_allowed_url(&repo) {
-        repo.clone()
-    } else {
-        return Err(SourceError::Invalid);
-    };
-    let mirror_id = format!("{source_id}-{name}");
-    let mirror_id = if is_valid_kebab_name(&mirror_id) {
-        mirror_id
-    } else {
-        source_id.to_owned()
-    };
-    let mirror = git::ensure_mirror(rt.catalog_dir, &mirror_id, &url, None)
-        .map_err(|_| SourceError::Unavailable)?;
+    .map_err(|_| SourceError::Unavailable)?;
     let work = rt.catalog_dir.join(".install-work").join(&mirror_id);
     git::checkout_commit(&mirror, commit, &work).map_err(|_| SourceError::NotFound)?;
-    let path = entry.sources.iter().find_map(|s| s.path.clone());
-    Ok((work, path, "platform".to_owned(), entry.id.clone()))
+    let plugin_dir = match listed {
+        Some(source) => unpack::plugin_dir_at(&work, source.path.as_deref()),
+        None => unpack::find_plugin_dir(&work, name, None),
+    };
+    Ok(Checkout {
+        work,
+        plugin_dir,
+        scope: "platform".to_owned(),
+        entry_id: entry.map(|e| e.id),
+    })
 }
 
 fn upsert_installed_entry(
@@ -694,6 +766,8 @@ pub fn install_plugin(
     body: &InstallBody,
 ) -> Result<Value, SourceError> {
     let admin = require_admin(caller)?.to_owned();
+    // Installs share the staging folder and rewrite the same files.
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if !is_valid_kebab_name(source_id) {
         return Err(SourceError::Invalid);
     }
@@ -701,38 +775,29 @@ pub fn install_plugin(
     let name = plugin_name_from_body(body)?;
 
     let file = load_sources(rt.catalog_dir)?;
-    let is_custom = file.sources.iter().any(|s| s.id == source_id);
-    let registries = sync::load_registries(rt.catalog_dir);
-    let registry = sync::find_registry(&registries, source_id).cloned();
-    if !is_custom && registry.is_none() {
-        return Err(SourceError::NotFound);
-    }
-
-    let (work, subpath, scope, entry_id) = if is_custom
-        || registry.as_ref().is_some_and(|r| {
-            matches!(
-                r.source_type,
-                SourceType::GitPlugins
-                    | SourceType::ClaudeMarketplaceGit
-                    | SourceType::OpenaiMarketplaceGit
-                    | SourceType::DockerMcpGit
-            )
-        }) {
-        let (work, subpath, scope) = checkout_for_install(rt, source_id, &commit)?;
-        (work, subpath, scope, body.entry_id.clone())
+    let checkout = if let Some(src) = file.sources.iter().find(|s| s.id == source_id) {
+        checkout_custom(rt, src, &name, &commit)?
     } else {
-        let (work, subpath, scope, eid) = checkout_http_entry(rt, source_id, &name, &commit)?;
-        (work, subpath, scope, Some(eid))
+        let registries = sync::load_registries(rt.catalog_dir);
+        let registry = sync::find_registry(&registries, source_id).ok_or(SourceError::NotFound)?;
+        checkout_registry(rt, registry, &name, body.entry_id.as_deref(), &commit)?
     };
+    let Checkout {
+        work,
+        plugin_dir,
+        scope,
+        entry_id,
+    } = checkout;
+    let entry_id = body.entry_id.clone().or(entry_id);
 
-    let inspect = unpack::inspect_checkout_plugin(&work, &name, subpath.as_deref());
-    let Some((plugin_dir, needs_confirm, review)) = inspect else {
+    let Some(plugin_dir) = plugin_dir else {
         let _ = fs::remove_dir_all(&work);
         return Err(SourceError::NotFound);
     };
+    let (needs_confirm, review) = unpack::plugin_needs_confirm(&plugin_dir);
     if needs_confirm && body.confirm_hooks != Some(true) {
         let _ = fs::remove_dir_all(&work);
-        let mut payload = json!({ "error": "confirmation required" });
+        let mut payload = json!({ "error": "confirmation required", "commit": commit });
         if let Some(obj) = review.as_object() {
             for (k, v) in obj {
                 payload[k] = v.clone();
@@ -741,13 +806,23 @@ pub fn install_plugin(
         return Err(SourceError::Confirmation(payload));
     }
 
+    let default_for = body.default_for.unwrap_or(DefaultFor::OptIn);
+    let mut everyone: Vec<String> = load_installed(rt.catalog_dir)?
+        .entries
+        .into_iter()
+        .filter(|e| e.default_for == DefaultFor::Everyone && e.slug != name)
+        .map(|e| e.slug)
+        .collect();
+    if default_for == DefaultFor::Everyone {
+        everyone.push(name.clone());
+    }
     match unpack::install_from_checkout(
         rt.catalog_dir,
-        &work,
+        &plugin_dir,
         &name,
         rt.unpacker,
         rt.mount_root,
-        subpath.as_deref(),
+        &everyone,
     ) {
         Ok(()) => {}
         Err(UnpackError::MissingUnpacker) => {
@@ -792,7 +867,7 @@ pub fn install_plugin(
         source_id: source_id.to_owned(),
         commit: commit.clone(),
         path: rel,
-        installed_by: admin,
+        installed_by: admin.clone(),
         installed_at: rfc3339_now(),
         previous_commit: previous,
         kind: kind.to_owned(),
@@ -800,16 +875,10 @@ pub fn install_plugin(
     file.installs.push(record.clone());
     save_sources(rt.catalog_dir, &file)?;
 
-    let mut entry = discovered_or_fallback(
-        rt.catalog_dir,
-        source_id,
-        &name,
-        entry_id.as_deref().or(body.entry_id.as_deref()),
-    );
+    let mut entry = discovered_or_fallback(rt.catalog_dir, source_id, &name, entry_id.as_deref());
     if kind == "skill" {
         entry.kind = ItemKind::Skill;
     }
-    let default_for = body.default_for.unwrap_or(DefaultFor::OptIn);
     upsert_installed_entry(
         rt.catalog_dir,
         entry.clone(),
@@ -818,9 +887,9 @@ pub fn install_plugin(
         &commit,
         source_id,
     )?;
-    let _ = mark_requests_installed(rt.catalog_dir, &entry.id);
+    let _ = mark_requests_installed(rt.catalog_dir, &entry.id, &admin);
     if let Some(eid) = body.entry_id.as_deref() {
-        let _ = mark_requests_installed(rt.catalog_dir, eid);
+        let _ = mark_requests_installed(rt.catalog_dir, eid, &admin);
     }
     tracing::info!(plugin = %name, commit = %commit, source = source_id, "pinned install");
     Ok(json!({
@@ -832,13 +901,123 @@ pub fn install_plugin(
     }))
 }
 
+/// The commit to install for a listed entry: the one its marketplace pins, or
+/// the registry repo's current commit when the plugin lives in that repo.
+fn listed_commit(
+    rt: &Runtime<'_>,
+    registry: &RegistryConfig,
+    entry: &CatalogEntry,
+) -> Result<String, SourceError> {
+    let source = entry.sources.first().ok_or(SourceError::NotInstallable)?;
+    if let Some(pin) = source.pinned_ref.as_deref() {
+        return if git::is_commit_sha(pin) {
+            Ok(pin.to_ascii_lowercase())
+        } else {
+            Err(SourceError::NotInstallable)
+        };
+    }
+    if !is_git_registry(registry) || source.repo.as_deref() != Some(registry.url.as_str()) {
+        return Err(SourceError::NotInstallable);
+    }
+    let mirror = git::ensure_mirror(
+        rt.catalog_dir,
+        &registry.id,
+        &registry.url,
+        registry.auth_env.as_deref(),
+    )
+    .map_err(|_| SourceError::Unavailable)?;
+    git::resolve_ref(&mirror, registry.r#ref.as_deref().unwrap_or("main"))
+        .map_err(|_| SourceError::Unavailable)
+}
+
+/// Approve a pending request: install the requested entry from the registry
+/// that lists it. The install marks every pending request for it installed.
+pub fn approve_request(
+    rt: &Runtime<'_>,
+    caller: &CallerIdentity,
+    id: &str,
+    body: &ApproveBody,
+) -> Result<Value, SourceError> {
+    let admin = require_admin(caller)?;
+    if body.confirm_hooks == Some(true) && body.commit.is_none() {
+        return Err(SourceError::Invalid);
+    }
+    let request = pending_request(rt.catalog_dir, id).map_err(SourceError::Request)?;
+    let catalog = load_unified_catalog(rt.catalog_dir).map_err(|_| SourceError::Unavailable)?;
+    let entry = catalog
+        .entries
+        .iter()
+        .find(|e| e.id == request.entry_id)
+        .ok_or(SourceError::Request(RequestError::NotFound))?;
+    if entry.lifecycle == Lifecycle::Installed {
+        mark_requests_installed(rt.catalog_dir, &entry.id, admin).map_err(SourceError::Request)?;
+        return Ok(json!({ "name": entry.slug, "entry_id": entry.id }));
+    }
+    let listed = entry.sources.first().ok_or(SourceError::NotInstallable)?;
+    let registries = sync::load_registries(rt.catalog_dir);
+    let registry =
+        sync::find_registry(&registries, &listed.registry_id).ok_or(SourceError::NotInstallable)?;
+    let name = listed.registry_entry_id.as_str();
+    if !matches!(entry.kind, ItemKind::Plugin | ItemKind::Skill) || !is_valid_kebab_name(name) {
+        return Err(SourceError::NotInstallable);
+    }
+    if load_sources(rt.catalog_dir)?
+        .installs
+        .iter()
+        .any(|i| i.name == name)
+    {
+        return Err(SourceError::NameTaken);
+    }
+    let commit = match body.commit.as_deref() {
+        Some(commit) => commit.to_owned(),
+        None => listed_commit(rt, registry, entry)?,
+    };
+    let install = InstallBody {
+        plugin: Some(name.to_owned()),
+        entry_id: Some(entry.id.clone()),
+        distribution_id: None,
+        commit: Some(commit),
+        pinned_ref: None,
+        default_for: None,
+        confirm_hooks: body.confirm_hooks,
+    };
+    install_plugin(rt, caller, &registry.id, &install).map_err(|err| match err {
+        SourceError::NotFound => SourceError::NotInstallable,
+        other => other,
+    })
+}
+
 pub fn list_updates(rt: &Runtime<'_>) -> Result<Value, SourceError> {
     let file = load_sources(rt.catalog_dir)?;
     let mut updates = Vec::new();
     for install in &file.installs {
+        let is_custom = file.sources.iter().any(|s| s.id == install.source_id);
+        let pinned = if is_custom {
+            None
+        } else {
+            snapshot_entry(
+                rt.catalog_dir,
+                &install.source_id,
+                &install.name,
+                Some(&install.entry_id),
+            )
+            .and_then(|e| e.sources.into_iter().next())
+            .and_then(|s| s.pinned_ref)
+            .filter(|pin| git::is_commit_sha(pin))
+        };
+        let external = external_mirror_id(&install.source_id, &install.name);
+        let is_external = !is_custom
+            && git::mirror_path(rt.catalog_dir, &external)
+                .join("HEAD")
+                .is_file();
         let (mirror, rev) =
             if let Some(src) = file.sources.iter().find(|s| s.id == install.source_id) {
                 (git::mirror_path(rt.catalog_dir, &src.id), src.r#ref.clone())
+            } else if is_external {
+                (
+                    git::mirror_path(rt.catalog_dir, &external),
+                    "HEAD".to_owned(),
+                )
             } else {
                 (
                     git::mirror_path(rt.catalog_dir, &install.source_id),
@@ -848,9 +1027,13 @@ pub fn list_updates(rt: &Runtime<'_>) -> Result<Value, SourceError> {
         if !mirror.join("HEAD").is_file() {
             continue;
         }
-        let latest = match git::latest_commit_for_path(&mirror, &rev, install.path.as_deref()) {
-            Ok(sha) => sha,
-            Err(_) => continue,
+        // A marketplace that pins a commit decides which one is offered.
+        let latest = match pinned {
+            Some(pin) => pin,
+            None => match git::latest_commit_for_path(&mirror, &rev, install.path.as_deref()) {
+                Ok(sha) => sha,
+                Err(_) => continue,
+            },
         };
         if latest == install.commit {
             continue;

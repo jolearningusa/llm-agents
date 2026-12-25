@@ -48,11 +48,13 @@ use crate::{
     auth::authenticate,
     catalog::{EntryQuery, RegistryListResponse, load_unified_catalog},
     people::{PeopleError, enabled_state, set_enabled},
-    requests::{InstallRequestBody, RequestError, list_requests, submit_request},
+    requests::{
+        DenyBody, InstallRequestBody, RequestError, deny_request, list_requests, submit_request,
+    },
     sources::{
-        InstallBody, RegisterSourceBody, Runtime, SourceError, UpgradeBody, delete_source,
-        install_plugin, list_source_plugins, list_sources, list_updates, refresh_id,
-        register_source, require_admin, rollback_plugin, upgrade_plugin,
+        ApproveBody, InstallBody, RegisterSourceBody, Runtime, SourceError, UpgradeBody,
+        approve_request, delete_source, install_plugin, list_source_plugins, list_sources,
+        list_updates, refresh_id, register_source, require_admin, rollback_plugin, upgrade_plugin,
     },
     teams::{
         PublishBody, TeamError, VersionBody, approve_plugin, list_plugins, publish_plugin,
@@ -180,6 +182,8 @@ pub fn router(config: &Config) -> Router {
             post(enable_skill_alias).delete(disable_skill_alias),
         )
         .route("/requests", post(create_request).get(get_requests))
+        .route("/requests/{id}/approve", post(approve_request_route))
+        .route("/requests/{id}/deny", post(deny_request_route))
         .route("/sources", get(get_sources).post(post_source))
         .route("/sources/{id}", axum::routing::delete(delete_source_route))
         .route("/sources/{id}/refresh", post(refresh_source))
@@ -417,6 +421,16 @@ fn request_error(err: RequestError) -> Response {
             Json(json!({ "error": "already installed" })),
         )
             .into_response(),
+        RequestError::AlreadyDecided => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "request already decided" })),
+        )
+            .into_response(),
+        RequestError::RequestNotFound => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "request not found" })),
+        )
+            .into_response(),
         RequestError::NotRequestable => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "entry is not requestable" })),
@@ -597,6 +611,17 @@ fn source_error(err: SourceError) -> Response {
         )
             .into_response(),
         SourceError::Confirmation(payload) => (StatusCode::CONFLICT, Json(payload)).into_response(),
+        SourceError::NotInstallable => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "not installable" })),
+        )
+            .into_response(),
+        SourceError::NameTaken => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "name already installed" })),
+        )
+            .into_response(),
+        SourceError::Request(err) => request_error(err),
         SourceError::UnpackFailed => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "unpack failed" })),
@@ -738,6 +763,51 @@ async fn install_source_plugin(
     {
         Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
         Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn approve_request_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ApproveBody>,
+) -> Response {
+    let caller = match admin_caller(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match tokio::task::spawn_blocking(move || {
+        let rt = Runtime {
+            catalog_dir: &state.catalog_dir,
+            unpacker: &state.unpacker,
+            mount_root: &state.mount_root,
+        };
+        approve_request(&rt, &caller, &id, &body)
+    })
+    .await
+    {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err(err)) => source_error(err),
+        Err(_) => source_error(SourceError::Unavailable),
+    }
+}
+
+async fn deny_request_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DenyBody>,
+) -> Response {
+    let caller = match admin_caller(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match tokio::task::spawn_blocking(move || deny_request(&state.catalog_dir, &caller, &id, &body))
+        .await
+    {
+        Ok(Ok(req)) => (StatusCode::OK, Json(req)).into_response(),
+        Ok(Err(err)) => request_error(err),
         Err(_) => source_error(SourceError::Unavailable),
     }
 }

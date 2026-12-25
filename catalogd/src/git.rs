@@ -159,6 +159,20 @@ fn fetch_mirror(
     Ok(())
 }
 
+/// Point an existing mirror at `url`. Marketplaces can move a plugin to
+/// another repo, and a mirror must not keep serving the old one.
+pub fn set_origin(mirror: &Path, url: &str) -> Result<(), GitError> {
+    if mirror_ready(mirror) {
+        run_git(
+            &["config", "remote.origin.url", url],
+            Some(mirror),
+            None,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn resolve_ref(mirror: &Path, rev: &str) -> Result<String, GitError> {
     if let Ok(sha) = run_git(&["rev-parse", "--verify", rev], Some(mirror), None, None)
         && is_commit_sha(&sha)

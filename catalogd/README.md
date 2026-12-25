@@ -19,7 +19,8 @@ Implemented slices:
 - **C1b:** `POST /people/{id}/enable` and `/disable`, `GET /people/{id}/enabled`,
   compatibility `POST`/`DELETE /people/{id}/skills/{name}`, `.catalog-skills`
   links when `CATALOGD_USERS_DIR` is set, and the install-request queue
-  (`POST /requests`, `GET /requests`).
+  (`POST /requests`, `GET /requests`), which an admin approves or denies
+  (`POST /requests/{id}/approve`, `/deny`).
 - **C2:** admin `GET`/`POST /sources`, `DELETE /sources/{id}`,
   `POST /sources/{id}/refresh`, `GET /sources/{id}/plugins`,
   `POST /sources/{id}/install`, `GET /updates`,
